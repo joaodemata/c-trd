@@ -341,6 +341,13 @@ func CreateConditionDataValidate(next http.Handler) http.Handler {
 			return
 		}
 
+		// Condicion de webhook: no tiene API, proveedor ni callback que validar
+		if payload.IsWebhookOnly {
+			r = cmm.SetInRequestContext(r, "typeCondition", &typeCondition)
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		idApi, err := cmm.ParseHexToObjectId(payload.IdApi)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)

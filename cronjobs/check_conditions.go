@@ -31,9 +31,13 @@ type ConditionResult struct {
 // ProcessConditions evalua las condiciones de tipo cronjob, actualiza su status, lo replica en las
 // oportunidades en curso y pasa a ACTIVE las oportunidades con todas sus condiciones activas
 func ProcessConditions() {
+	// 0. Pasamos a inactivas las condiciones de webhook cuyo status activo vencio sin heartbeat. Va antes de la
+	// sincronizacion y la activacion para que una condicion vencida no active oportunidades en este ciclo
+	expiredWebhooks := expireWebhookConditions()
+
 	// 1. Obtenemos las condiciones a evaluar
 	// true si se guardo algun cambio de status en las condiciones de las oportunidades en curso
-	conditionsChanged := false
+	conditionsChanged := expiredWebhooks > 0
 
 	conditions, err := services.GetCronjobConditionsService()
 	if !err.IsEmtpy() {
@@ -83,11 +87,63 @@ func ProcessConditions() {
 	// recuperar oportunidades que quedaron pendientes por un fallo en una ejecucion anterior
 	activated := activateCompletedOpportunities()
 
-	log.Printf("Condiciones procesadas: %d, oportunidades activadas: %d", len(conditions), activated)
+	log.Printf("Condiciones procesadas: %d, condiciones de webhook vencidas: %d, oportunidades activadas: %d", len(conditions), expiredWebhooks, activated)
 
 	// Un solo evento por ciclo, asi el frontend recarga el listado una vez
 	if conditionsChanged || synced || activated > 0 {
 		cmm.PublishEvent(cmm.Event{TypeEvent: cmm.EventOpportunitiesUpdated})
+	}
+}
+
+// expireWebhookConditions pasa a inactivas las condiciones is_webhook_only activas cuyo vencimiento (next_execution_at)
+// paso sin que el hook confirmara el status, y guarda una evaluacion fallida por cada una. Si falla se reintenta en el
+// siguiente ciclo. Retorna cuantas se vencieron
+func expireWebhookConditions() int {
+	now := time.Now().UTC()
+
+	conditions, err := services.GetExpiredWebhookConditionsService(now)
+	if !err.IsEmtpy() {
+		log.Printf("Error obteniendo las condiciones de webhook vencidas: %v", err)
+		return 0
+	}
+
+	if len(conditions) == 0 {
+		return 0
+	}
+
+	expirations := make([]services.WebhookConditionExpiration, 0, len(conditions))
+	for _, condition := range conditions {
+		result := NewExpiredWebhookResult(condition, now)
+
+		evaluation, err := NewConditionEvaluation(result)
+		if !err.IsEmtpy() {
+			log.Printf("Error creando la evaluacion de la condicion de webhook %s, se vence en el siguiente ciclo: %v", condition.ID.Hex(), err)
+			continue
+		}
+
+		expirations = append(expirations, services.WebhookConditionExpiration{IDCondition: condition.ID, Evaluation: evaluation})
+	}
+
+	expired, err := services.ExpireWebhookConditionsService(expirations, now)
+	if !err.IsEmtpy() {
+		log.Printf("Error venciendo las condiciones de webhook, se reintentara en el siguiente ciclo: %v", err)
+		return 0
+	}
+
+	return expired
+}
+
+// NewExpiredWebhookResult resultado de una condicion is_webhook_only cuyo status vencio: no se evaluo y queda el
+// tracking code del vencimiento, asi el historico distingue un vencimiento de un false enviado por el hook
+func NewExpiredWebhookResult(condition models.ConditionsModelType, now time.Time) ConditionResult {
+	errExpired := cmm.NewErrorHandler(fmt.Errorf("condition %s", condition.ID.Hex()), "El webhook no confirmo el status de la condicion antes de vencer", cmm.LevelWarning, "CJCHCE005")
+
+	return ConditionResult{
+		Condition:         condition,
+		ExecutedAt:        now,
+		Evaluated:         false,
+		Accepted:          false,
+		ErrorTrackingCode: errExpired.TrackingCode,
 	}
 }
 
@@ -375,8 +431,9 @@ func NewConditionStatus(r ConditionResult) *cmm.CatalogStatus {
 }
 
 // syncOpportunitiesConditions replica el status real de las condiciones en las oportunidades en curso que tengan
-// una copia distinta. Solo el cronjob cambia el status de las condiciones y sus ejecuciones no se solapan, asi
-// que el status leido aqui no cambia antes de escribirlo. Si falla se reintenta en el siguiente ciclo.
+// una copia distinta. El hook de condiciones puede cambiar el status de una condicion is_webhook_only entre la
+// lectura y la escritura; la copia queda vieja hasta el siguiente ciclo, que la corrige. Si falla se reintenta en el
+// siguiente ciclo.
 // Retorna true si se sincronizo alguna condicion
 func syncOpportunitiesConditions() bool {
 	opportunities, err := services.GetOngoingOpportunitiesConditionsService()

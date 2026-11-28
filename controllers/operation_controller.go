@@ -267,6 +267,48 @@ func CreateConditionController() http.HandlerFunc {
 			return
 		}
 
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		visibility, err := cmm.GetFromRequestContext[*models.RecordVisibilityData](r, "visibility")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		conditionType := models.ConditionTypeData{ID: typeCondition.ID, Tag: typeCondition.Tag, Name: typeCondition.Name}
+
+		// Condicion de webhook: su status solo cambia por POST /hook/condition con el idWebhook que se retorna
+		if payload.IsWebhookOnly {
+			condition, err := models.NewWebhookConditionModel(
+				payload.Tag, payload.Name, payload.Description,
+				conditionType,
+				payload.IntervalSeconds,
+				authSession.RecordOwnerData, *visibility,
+			)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+
+			idCondition, err := services.CreateConditionService(condition)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+
+			data := map[string]any{
+				"idCondition": idCondition,
+				"idWebhook":   condition.IDWebhook.Hex(),
+			}
+
+			res.Send(http.StatusCreated, "SUCCESS", "Condicion de webhook creada exitosamente", "COPR020", data)
+			return
+		}
+
 		parametersCallback, err := cmm.GetFromRequestContext[map[string]any](r, "parametersCallback")
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
@@ -291,22 +333,10 @@ func CreateConditionController() http.HandlerFunc {
 			return
 		}
 
-		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
-		if !err.IsEmtpy() {
-			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
-			return
-		}
-
-		visibility, err := cmm.GetFromRequestContext[*models.RecordVisibilityData](r, "visibility")
-		if !err.IsEmtpy() {
-			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
-			return
-		}
-
 		condition, err := models.NewConditionModel(
 			payload.Tag, payload.Name, payload.Description,
 			provider.ID, provider.Name,
-			models.ConditionTypeData{ID: typeCondition.ID, Tag: typeCondition.Tag, Name: typeCondition.Name},
+			conditionType,
 			api.ID,
 			models.ConditionCronjobData{
 				HttpRequest:        *httpRequest,

@@ -3,6 +3,7 @@ package controllers
 import (
 	fv "c_trd/format_validates"
 	"c_trd/models"
+	"c_trd/providers"
 	"c_trd/services"
 	"net/http"
 	"time"
@@ -153,4 +154,81 @@ func newRiskManagement(targets []fv.RiskManagementFormat) []models.RiskManagemen
 	}
 
 	return result
+}
+
+// ConditionHookController guarda el status que envio el sistema externo para una condicion is_webhook_only, lo replica en
+// las oportunidades en curso y guarda la evaluacion. Cada llamada renueva el vencimiento del status (heartbeat); si el
+// hook deja de llamar, el cronjob pasa la condicion a inactiva. El cronjob activa las oportunidades en su siguiente ciclo
+func ConditionHookController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Creamos el response
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.ConditionHookFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		condition, err := cmm.GetFromRequestContext[*models.ConditionsModelType](r, "condition")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		newStatus, err := services.NewWebhookConditionStatusService(*condition, payload.TagStatus)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		// La evaluacion guarda 1 si la condicion quedo activa y 0 si quedo inactiva, el webhook no envia un valor medido
+		executedAt := time.Now().UTC()
+		accepted := payload.TagStatus == cmm.GenericStatusActive.Tag
+		value := 0.0
+		if accepted {
+			value = 1
+		}
+
+		evaluationData := models.ConditionEvaluationData{
+			Evaluated:  true,
+			Result:     providers.CallbackResult{Accepted: accepted, Value: value},
+			ExecutedAt: executedAt,
+		}
+
+		evaluation, err := models.NewConditionEvaluationModel(*condition, evaluationData)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		update := services.WebhookConditionUpdate{
+			IDCondition: condition.ID,
+			NewStatus:   newStatus,
+			Metadata:    payload.Metadata,
+			Evaluation:  evaluation,
+			ExecutedAt:  executedAt,
+			ExpiresAt:   services.WebhookConditionExpiresAtService(*condition, executedAt),
+		}
+
+		err = services.SaveWebhookConditionService(update)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		// Avisamos a los clientes del websocket solo si cambio el status
+		statusChanged := newStatus != nil
+		if statusChanged {
+			cmm.PublishEvent(cmm.Event{TypeEvent: cmm.EventOpportunitiesUpdated})
+		}
+
+		data := map[string]any{
+			"idCondition":   condition.ID.Hex(),
+			"tagStatus":     payload.TagStatus,
+			"statusChanged": statusChanged,
+		}
+
+		res.Send(http.StatusAccepted, "SUCCESS", "Condicion actualizada exitosamente", "CHOOK003", data)
+	}
 }

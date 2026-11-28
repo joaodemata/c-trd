@@ -128,3 +128,59 @@ func TestTriggerHookFormatValidateRiskManagement(t *testing.T) {
 		})
 	}
 }
+
+func TestConditionHookFormatValidate(t *testing.T) {
+	t.Parallel()
+
+	idWebhook := primitive.NewObjectID().Hex()
+
+	tests := []struct {
+		name         string
+		body         string
+		wantNext     bool
+		wantTracking string
+		wantStatus   string
+		wantMetadata bool
+	}{
+		{"activa", `{"idWebhook":"` + idWebhook + `","tagStatus":"STATUS-ACTIVE"}`, true, "", "STATUS-ACTIVE", false},
+		{"inactiva con metadata", `{"idWebhook":"` + idWebhook + `","tagStatus":"STATUS-INACTIVE","metadata":{"rsi":71}}`, true, "", "STATUS-INACTIVE", true},
+		{"sin condicion", `{"tagStatus":"STATUS-ACTIVE"}`, false, "CC003", "", false},
+		{"condicion invalida", `{"idWebhook":"abc","tagStatus":"STATUS-ACTIVE"}`, false, "CC003", "", false},
+		{"sin status", `{"idWebhook":"` + idWebhook + `"}`, false, "CC003", "", false},
+		{"status pendiente de aprobacion", `{"idWebhook":"` + idWebhook + `","tagStatus":"STATUS-PENDING-FOR-APPROVE"}`, false, "CC003", "", false},
+		{"status desconocido", `{"idWebhook":"` + idWebhook + `","tagStatus":"ACTIVE"}`, false, "CC003", "", false},
+		{"metadata no es objeto", `{"idWebhook":"` + idWebhook + `","tagStatus":"STATUS-ACTIVE","metadata":[1,2]}`, false, "CC001", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequest(http.MethodPost, "/hook/condition", strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			spy := &testutil.NextSpy{}
+
+			fv.ConditionHookFormatValidate(spy).ServeHTTP(rec, req)
+
+			if spy.Called != tt.wantNext {
+				t.Fatalf("next llamado = %v, se esperaba %v (body: %s)", spy.Called, tt.wantNext, rec.Body.String())
+			}
+
+			if !tt.wantNext {
+				if res := testutil.DecodeResponse(t, rec); res.Tracking != tt.wantTracking {
+					t.Errorf("tracking = %s, se esperaba %s", res.Tracking, tt.wantTracking)
+				}
+				return
+			}
+
+			payload, err := cmm.GetFromRequestContext[*fv.ConditionHookFormat](spy.Request, "payload")
+			testutil.RequireEmptyError(t, err)
+			if payload.TagStatus != tt.wantStatus {
+				t.Errorf("tagStatus = %q, se esperaba %q", payload.TagStatus, tt.wantStatus)
+			}
+			if (payload.Metadata != nil) != tt.wantMetadata {
+				t.Errorf("metadata = %v, se esperaba presente=%v", payload.Metadata, tt.wantMetadata)
+			}
+		})
+	}
+}
