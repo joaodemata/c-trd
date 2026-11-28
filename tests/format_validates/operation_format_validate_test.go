@@ -213,9 +213,20 @@ func TestCreateConditionFormatValidate(t *testing.T) {
 		{name: "sin parametros", edit: func(b map[string]any) { delete(b, "parameters") }, wantNext: true},
 		{name: "intervalo minimo", edit: func(b map[string]any) { b["intervalSeconds"] = 60 }, wantNext: true},
 		{name: "isWebhookOnly false", edit: func(b map[string]any) { b["isWebhookOnly"] = false }, wantNext: true},
-		{name: "isWebhookOnly true", edit: func(b map[string]any) { b["isWebhookOnly"] = true }, wantTracking: "CC003"},
+		{name: "isWebhookOnly true", edit: func(b map[string]any) { b["isWebhookOnly"] = true }, wantNext: true},
 		{name: "isWebhookOnly como texto false", edit: func(b map[string]any) { b["isWebhookOnly"] = "false" }, wantNext: true},
-		{name: "isWebhookOnly como texto true", edit: func(b map[string]any) { b["isWebhookOnly"] = "true" }, wantTracking: "CC003"},
+		{name: "isWebhookOnly como texto true", edit: func(b map[string]any) { b["isWebhookOnly"] = "true" }, wantNext: true},
+		{name: "webhook sin api, parametros ni callback", edit: func(b map[string]any) {
+			b["isWebhookOnly"] = true
+			delete(b, "idApi")
+			delete(b, "parameters")
+			delete(b, "callbackFunction")
+			delete(b, "parametersCallback")
+		}, wantNext: true},
+		{name: "webhook sin intervalo", edit: func(b map[string]any) { b["isWebhookOnly"] = true; delete(b, "intervalSeconds") }, wantTracking: "CC003"},
+		{name: "webhook con intervalo menor al ticker", edit: func(b map[string]any) { b["isWebhookOnly"] = true; b["intervalSeconds"] = 59 }, wantTracking: "CC003"},
+		{name: "webhook sin tag", edit: func(b map[string]any) { b["isWebhookOnly"] = true; delete(b, "tag") }, wantTracking: "CC003"},
+		{name: "webhook sin tipo de condicion", edit: func(b map[string]any) { b["isWebhookOnly"] = true; delete(b, "idTypeCondition") }, wantTracking: "CC003"},
 		{name: "isWebhookOnly como texto no booleano", edit: func(b map[string]any) { b["isWebhookOnly"] = "no" }, wantTracking: "CC001"},
 		{name: "sin api", edit: func(b map[string]any) { delete(b, "idApi") }, wantTracking: "CC003"},
 		{name: "api que no es ObjectID", edit: func(b map[string]any) { b["idApi"] = "abc" }, wantTracking: "CC003"},

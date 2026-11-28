@@ -296,6 +296,29 @@ out) the run stops and the theses go back to the queue for the next Thursday.
    trigger with a rejected condition can't be approved.
 4. Create the TradingView alert with the trigger `code` and the webhook `https://<api>/hook/trigger`.
 
+## Webhook conditions
+
+Create them with `POST /operation/create/condition` and `isWebhookOnly: true`: only `tag`, `name`,
+`description`, `idTypeCondition`, `intervalSeconds` and the visibility are used (API, parameters and
+callback are ignored). The response returns `idCondition` and `idWebhook`.
+
+Conditions with `is_webhook_only = true` change status only through `POST /hook/condition` with
+`{ "idWebhook", "tagStatus": "STATUS-ACTIVE" | "STATUS-INACTIVE", "metadata" }`. `idWebhook` is the
+condition's `id_webhook` (the conditions list returns it only to the owner and the super user).
+
+**Heartbeat**: every call renews the expiry of the status (`next_execution_at = now + interval_seconds`).
+If an active condition is not confirmed before it expires, the conditions cron sets it to INACTIVE and
+saves a failed evaluation with `CJCHCE005`. The client must keep sending `STATUS-ACTIVE` while the
+condition holds (a TradingView alert "once per bar close" does it); set `interval_seconds` to 2-3 bars
+of its timeframe. A webhook condition without `interval_seconds` never expires.
+
+**Migration** (once per environment, through the same tunnel as the super user): gives an `id_webhook`
+to the existing conditions:
+
+```powershell
+mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/add_condition_webhook_ids.js
+```
+
 ## Backtesting
 
 The backtester (`cmd/backtester`) simulates triggers over a TradingView "Export chart data" CSV. It is

@@ -111,3 +111,55 @@ func TriggerHookDataValidate(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// ConditionHookDataValidate valida que la condicion del hook exista, sea is_webhook_only y este aprobada, y la deja
+// en el contexto para el controller
+func ConditionHookDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Creamos el response
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.ConditionHookFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVHOOK007", nil, err)
+			return
+		}
+
+		idWebhook, err := cmm.ParseHexToObjectId(payload.IdWebhook)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		condition, err := services.GetWebhookConditionService(idWebhook)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		if condition.ID.IsZero() {
+			res.Error("FAIL", "La condicion enviada no existe", "DVHOOK008", payload.IdWebhook, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		// Las condiciones del cronjob solo cambian de status con su callback
+		if !condition.IsWebhookOnly {
+			res.Error("FAIL", "La condicion no se actualiza por webhook", "DVHOOK009", payload.IdWebhook, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		// Una condicion creada por un agente no cambia de status hasta que el super usuario la apruebe
+		if condition.TagStatus == cmm.GenericStatusPendingForApprove.Tag {
+			res.Error("FAIL", "La condicion esta pendiente de aprobacion", "DVHOOK010", payload.IdWebhook, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if condition.TagStatus == cmm.GenericStatusNotApproved.Tag {
+			res.Error("FAIL", "La condicion no fue aprobada", "DVHOOK011", payload.IdWebhook, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "condition", &condition)
+
+		next.ServeHTTP(w, r)
+	})
+}

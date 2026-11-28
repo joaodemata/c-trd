@@ -95,6 +95,7 @@ func GetConditionsByIDsService(ids []primitive.ObjectID) ([]models.ConditionsMod
 		"tag_status":    1,
 		"status":        1,
 		// Para validar combinaciones imposibles del trigger
+		"is_webhook_only":     1,
 		"id_api":              1,
 		"http_request":        1,
 		"callback_function":   1,

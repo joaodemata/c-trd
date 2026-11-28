@@ -548,8 +548,10 @@ func GetCatalogsByTypeService(typeCatalog string) ([]models.CatalogsModelType, *
 // GetConditionsService lista paginadas las condiciones no borradas, las mas recientes primero. No retorna la peticion
 // (http_request) ni los campos internos del cronjob. La busqueda es literal (sin regex) sobre el nombre, la descripcion,
 // el proveedor y el callback. Con idStatuses solo se listan las condiciones con alguno de esos status; vacio no filtra.
+// El id_webhook solo se retorna al super usuario (isSuperUser) o en las condiciones cuyo dueño es idUser; para el resto
+// la proyeccion lo omite en MongoDB y no sale de la base. Un usuario anonimo (idUser cero) nunca lo recibe.
 // Retorna: las condiciones de la pagina, el total de documentos encontrados (para paginación) y el error handler
-func GetConditionsService(Limit int, Page int, Search string, idStatuses []primitive.ObjectID) ([]models.ConditionsModelType, int64, *cmm.ErrorHandler) {
+func GetConditionsService(Limit int, Page int, Search string, idStatuses []primitive.ObjectID, idUser primitive.ObjectID, isSuperUser bool) ([]models.ConditionsModelType, int64, *cmm.ErrorHandler) {
 	result := make([]models.ConditionsModelType, 0)
 
 	// Validaciones de seguridad para la paginación
@@ -587,33 +589,47 @@ func GetConditionsService(Limit int, Page int, Search string, idStatuses []primi
 		return result, 0, cmm.NewEmptyErrorHandler()
 	}
 
+	projection := bson.M{
+		"_id":                 1,
+		"id_provider":         1,
+		"name_provider":       1,
+		"tag":                 1,
+		"name":                1,
+		"description":         1,
+		"id_type_condition":   1,
+		"tag_type_condition":  1,
+		"name_type_condition": 1,
+		"is_webhook_only":     1,
+		"interval_seconds":    1,
+		"next_execution_at":   1,
+		"last_executed_at":    1,
+		"id_api":              1,
+		"callback_function":   1,
+		"parameters_callback": 1,
+		"id_status":           1,
+		"tag_status":          1,
+		"status":              1,
+		"created_date":        1,
+		"id_user":             1,
+	}
+
+	// id_webhook: el super usuario lo ve siempre; un usuario con sesion solo en sus condiciones ($$REMOVE omite el
+	// campo en las demas); un anonimo nunca (no se proyecta)
+	if isSuperUser {
+		projection["id_webhook"] = 1
+	} else if !idUser.IsZero() {
+		projection["id_webhook"] = bson.M{"$cond": bson.A{
+			bson.M{"$eq": bson.A{"$id_user", idUser}},
+			"$id_webhook",
+			"$$REMOVE",
+		}}
+	}
+
 	opts := options.Find().
 		SetSkip(int64((Page - 1) * Limit)).
 		SetLimit(int64(Limit)).
 		SetSort(bson.M{"created_date": -1}).
-		SetProjection(bson.M{
-			"_id":                 1,
-			"id_provider":         1,
-			"name_provider":       1,
-			"tag":                 1,
-			"name":                1,
-			"description":         1,
-			"id_type_condition":   1,
-			"tag_type_condition":  1,
-			"name_type_condition": 1,
-			"is_webhook_only":     1,
-			"interval_seconds":    1,
-			"next_execution_at":   1,
-			"last_executed_at":    1,
-			"id_api":              1,
-			"callback_function":   1,
-			"parameters_callback": 1,
-			"id_status":           1,
-			"tag_status":          1,
-			"status":              1,
-			"created_date":        1,
-			"id_user":             1,
-		})
+		SetProjection(projection)
 
 	cursor, err := models.ConditionsModel.Find(ctx, filter, opts)
 	if err != nil {
@@ -1789,4 +1805,73 @@ func GetUsersService(Limit int, Page int, Search string, StartDate time.Time, En
 	}
 
 	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// GetWebhookConditionService busca una condicion no borrada por su id_webhook con los datos que necesita el hook de
+// condiciones. Si no existe retorna la condicion vacia sin error
+func GetWebhookConditionService(idWebhook primitive.ObjectID) (models.ConditionsModelType, *cmm.ErrorHandler) {
+	var result models.ConditionsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"id_webhook": idWebhook, "logical_delete": false}
+	opts := options.FindOne().SetProjection(bson.M{
+		"_id":                 1,
+		"is_webhook_only":     1,
+		"interval_seconds":    1,
+		"callback_function":   1,
+		"parameters_callback": 1,
+		"id_status":           1,
+		"tag_status":          1,
+		"status":              1,
+	})
+
+	err := models.ConditionsModel.FindOne(ctx, filter, opts).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, "Error consultando la condicion", cmm.LevelDatabase, "SLISE075")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetExpiredWebhookConditionsService lista las condiciones is_webhook_only activas cuyo status vencio (next_execution_at
+// anterior a now) porque el hook no lo volvio a confirmar. Las que no tienen vencimiento (null) no se listan
+func GetExpiredWebhookConditionsService(now time.Time) ([]models.ConditionsModelType, *cmm.ErrorHandler) {
+	result := make([]models.ConditionsModelType, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"is_webhook_only":   true,
+		"logical_delete":    false,
+		"tag_status":        cmm.GenericStatusActive.Tag,
+		"next_execution_at": bson.M{"$ne": nil, "$lt": now},
+	}
+	opts := options.Find().SetProjection(bson.M{
+		"_id":                 1,
+		"callback_function":   1,
+		"parameters_callback": 1,
+		"next_execution_at":   1,
+		"id_status":           1,
+		"tag_status":          1,
+		"status":              1,
+	})
+
+	cursor, err := models.ConditionsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando las condiciones de webhook vencidas", cmm.LevelDatabase, "SLISE076")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando las condiciones de webhook vencidas", cmm.LevelDatabase, "SLISE077")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
 }

@@ -933,6 +933,11 @@ func FindIncompatibleConditionsService(conditions []models.ConditionsModelType) 
 }
 
 func conditionPairProblem(a, b models.ConditionsModelType) string {
+	// Las condiciones de webhook no tienen API ni callback que comparar: dos de ellas no son la misma condicion
+	if a.IsWebhookOnly || b.IsWebhookOnly {
+		return ""
+	}
+
 	if a.CallbackFunction == b.CallbackFunction && sameConditionSource(a, b) && reflect.DeepEqual(a.ParametersCallback, b.ParametersCallback) {
 		return "son la misma condicion"
 	}
@@ -1935,4 +1940,207 @@ func PineCodeSha256Service(pineCode *string) *string {
 	sum := sha256.Sum256([]byte(*pineCode))
 	hash := hex.EncodeToString(sum[:])
 	return &hash
+}
+
+// ---------- Hook de condiciones ----------
+
+// WebhookConditionUpdate datos que guarda el hook de condiciones sobre una condicion is_webhook_only
+type WebhookConditionUpdate struct {
+	IDCondition primitive.ObjectID
+	NewStatus   *cmm.CatalogStatus // nil si el status no cambia
+	Metadata    map[string]any     // nil si el hook no envio metadata, asi se conserva la anterior
+	Evaluation  models.ConditionEvaluationsModelType
+	ExecutedAt  time.Time
+	ExpiresAt   *time.Time // Vencimiento del status activo (next_execution_at), nil si la condicion no vence
+}
+
+// WebhookConditionExpiresAtService retorna cuando vence el status de la condicion is_webhook_only si el hook no lo vuelve
+// a confirmar: executedAt + interval_seconds. Sin interval_seconds (o <= 0) la condicion no vence y retorna nil
+func WebhookConditionExpiresAtService(condition models.ConditionsModelType, executedAt time.Time) *time.Time {
+	if condition.IntervalSeconds == nil || *condition.IntervalSeconds <= 0 {
+		return nil
+	}
+
+	expiresAt := executedAt.Add(time.Duration(*condition.IntervalSeconds) * time.Second)
+	return &expiresAt
+}
+
+// NewWebhookConditionStatusService retorna el status (activo o inactivo) que corresponde al tagStatus del hook o nil si
+// la condicion ya lo tiene. Retorna error si el tagStatus no es activo ni inactivo
+func NewWebhookConditionStatusService(condition models.ConditionsModelType, tagStatus string) (*cmm.CatalogStatus, *cmm.ErrorHandler) {
+	var target cmm.CatalogStatus
+	switch tagStatus {
+	case cmm.GenericStatusActive.Tag:
+		target = cmm.GenericStatusActive
+	case cmm.GenericStatusInactive.Tag:
+		target = cmm.GenericStatusInactive
+	default:
+		return nil, cmm.NewErrorHandler(fmt.Errorf("tag_status %q", tagStatus), "El status de la condicion solo puede ser activo o inactivo", cmm.LevelError, "SOPRE115")
+	}
+
+	if condition.TagStatus == target.Tag {
+		return nil, cmm.NewEmptyErrorHandler()
+	}
+
+	return &target, cmm.NewEmptyErrorHandler()
+}
+
+// SaveWebhookConditionService guarda en una transaccion el status y la metadata de la condicion is_webhook_only, replica el
+// status en las oportunidades en curso y guarda la evaluacion (historico). Cada llamada es un heartbeat: actualiza
+// last_executed_at y el vencimiento (next_execution_at) aunque el status no cambie. Las oportunidades se activan en el
+// siguiente ciclo del cronjob
+func SaveWebhookConditionService(update WebhookConditionUpdate) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	// Usamos cmm.Database porque cmm.AppConfig puede ser nil al iniciar
+	session, err := cmm.Database.Client().StartSession()
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error iniciando la sesion de MongoDB.", cmm.LevelDatabase, "SOPRE116")
+	}
+	defer session.EndSession(ctx)
+
+	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
+
+	// El callback del driver debe retornar error nil para hacer COMMIT, cualquier otro valor hace ROLLBACK
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
+		// A. Actualizamos la condicion. El filtro de status evita pisar una condicion que paso a pendiente o no aprobada
+		filter := bson.M{
+			"_id":             update.IDCondition,
+			"is_webhook_only": true,
+			"logical_delete":  false,
+			"tag_status":      bson.M{"$in": []string{cmm.GenericStatusActive.Tag, cmm.GenericStatusInactive.Tag}},
+		}
+		set := bson.M{
+			"last_executed_at":  update.ExecutedAt,
+			"next_execution_at": update.ExpiresAt,
+			"last_updated_at":   time.Now().UTC(),
+		}
+		if update.NewStatus != nil {
+			set["id_status"] = update.NewStatus.ID
+			set["tag_status"] = update.NewStatus.Tag
+			set["status"] = update.NewStatus.Name
+		}
+		if update.Metadata != nil {
+			set["metadata"] = update.Metadata
+		}
+
+		result, errUpdate := models.ConditionsModel.UpdateOne(sessCtx, filter, bson.M{"$set": set})
+		if errUpdate != nil {
+			return nil, cmm.NewErrorHandler(errUpdate, "Error actualizando la condicion del hook.", cmm.LevelDatabase, "SOPRE117")
+		}
+		if result.MatchedCount == 0 {
+			return nil, cmm.NewErrorHandler(fmt.Errorf("condition %s", update.IDCondition.Hex()), "La condicion ya no puede actualizarse por hook.", cmm.LevelError, "SOPRE118")
+		}
+
+		// B. Replicamos el status en las oportunidades en curso solo si cambio
+		if update.NewStatus != nil {
+			changes := []ConditionStatusChange{{IDCondition: update.IDCondition, NewStatus: *update.NewStatus}}
+			if errOpp := UpdateOpportunitiesConditionsStatusService(sessCtx, changes); !errOpp.IsEmtpy() {
+				return nil, errOpp
+			}
+		}
+
+		// C. Guardamos la evaluacion, tambien si el status no cambio
+		evaluations := []models.ConditionEvaluationsModelType{update.Evaluation}
+		if errEval := InsertConditionEvaluationsService(sessCtx, evaluations); !errEval.IsEmtpy() {
+			return nil, errEval
+		}
+
+		return nil, nil
+	}, txnOpts)
+	if err != nil {
+		// Si el error es nuestro conservamos su tracking code
+		var handler *cmm.ErrorHandler
+		if errors.As(err, &handler) {
+			return handler
+		}
+		return cmm.NewErrorHandler(err, "Transaccion abortada guardando la condicion del hook.", cmm.LevelDatabase, "SOPRE119")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
+// WebhookConditionExpiration condicion is_webhook_only vencida y la evaluacion (fallida) que deja en el historico
+type WebhookConditionExpiration struct {
+	IDCondition primitive.ObjectID
+	Evaluation  models.ConditionEvaluationsModelType
+}
+
+// ExpireWebhookConditionsService pasa a inactivas, en una transaccion, las condiciones is_webhook_only cuyo status activo
+// vencio, replica el status en las oportunidades en curso y guarda sus evaluaciones. Cada condicion se vuelve a filtrar
+// por activa y vencida, asi una que el hook renovo despues de listarla no se toca. Retorna cuantas se vencieron
+func ExpireWebhookConditionsService(expirations []WebhookConditionExpiration, now time.Time) (int, *cmm.ErrorHandler) {
+	if len(expirations) == 0 {
+		return 0, cmm.NewEmptyErrorHandler()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	// Usamos cmm.Database porque cmm.AppConfig puede ser nil al iniciar
+	session, err := cmm.Database.Client().StartSession()
+	if err != nil {
+		return 0, cmm.NewErrorHandler(err, "Error iniciando la sesion de MongoDB.", cmm.LevelDatabase, "SOPRE120")
+	}
+	defer session.EndSession(ctx)
+
+	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
+	inactive := cmm.GenericStatusInactive
+	expired := 0
+
+	// El callback del driver debe retornar error nil para hacer COMMIT, cualquier otro valor hace ROLLBACK.
+	// WithTransaction puede reintentar el callback, por eso los contadores y listas se reinician dentro
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
+		expired = 0
+		changes := make([]ConditionStatusChange, 0, len(expirations))
+		evaluations := make([]models.ConditionEvaluationsModelType, 0, len(expirations))
+
+		for _, expiration := range expirations {
+			filter := bson.M{
+				"_id":               expiration.IDCondition,
+				"is_webhook_only":   true,
+				"logical_delete":    false,
+				"tag_status":        cmm.GenericStatusActive.Tag,
+				"next_execution_at": bson.M{"$ne": nil, "$lt": now},
+			}
+			set := bson.M{
+				"id_status":       inactive.ID,
+				"tag_status":      inactive.Tag,
+				"status":          inactive.Name,
+				"last_updated_at": time.Now().UTC(),
+			}
+
+			result, errUpdate := models.ConditionsModel.UpdateOne(sessCtx, filter, bson.M{"$set": set})
+			if errUpdate != nil {
+				return nil, cmm.NewErrorHandler(errUpdate, "Error venciendo la condicion de webhook.", cmm.LevelDatabase, "SOPRE121")
+			}
+			if result.MatchedCount == 0 {
+				continue
+			}
+
+			expired++
+			changes = append(changes, ConditionStatusChange{IDCondition: expiration.IDCondition, NewStatus: inactive})
+			evaluations = append(evaluations, expiration.Evaluation)
+		}
+
+		if errOpp := UpdateOpportunitiesConditionsStatusService(sessCtx, changes); !errOpp.IsEmtpy() {
+			return nil, errOpp
+		}
+
+		if errEval := InsertConditionEvaluationsService(sessCtx, evaluations); !errEval.IsEmtpy() {
+			return nil, errEval
+		}
+
+		return nil, nil
+	}, txnOpts)
+	if err != nil {
+		var handler *cmm.ErrorHandler
+		if errors.As(err, &handler) {
+			return 0, handler
+		}
+		return 0, cmm.NewErrorHandler(err, "Transaccion abortada venciendo las condiciones de webhook.", cmm.LevelDatabase, "SOPRE122")
+	}
+
+	return expired, cmm.NewEmptyErrorHandler()
 }

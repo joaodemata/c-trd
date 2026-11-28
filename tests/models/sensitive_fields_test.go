@@ -154,3 +154,14 @@ func TestSessionsModel_HidesTokenHash(t *testing.T) {
 		[]string{"id", "idUser", "username", "tagTypePrivilege", "expiresAt"},
 	)
 }
+
+func TestConditionsModel_WebhookIDOmittedWhenEmpty(t *testing.T) {
+	t.Parallel()
+
+	// El listado limpia el id_webhook para quien no es dueño ni super usuario: vacio no debe enviarse
+	hidden := models.ConditionsModelType{ID: primitive.NewObjectID()}
+	requireHiddenKeys(t, jsonKeys(t, hidden), []string{"idWebhook"}, []string{"id"})
+
+	visible := models.ConditionsModelType{ID: primitive.NewObjectID(), IDWebhook: primitive.NewObjectID()}
+	requireHiddenKeys(t, jsonKeys(t, visible), nil, []string{"idWebhook"})
+}

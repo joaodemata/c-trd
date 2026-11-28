@@ -127,3 +127,70 @@ func TestNewConditionModel_AgentPendingForApprove(t *testing.T) {
 		t.Errorf("status = %s, la condicion del super usuario nace inactiva", superUser.TagStatus)
 	}
 }
+
+func TestNewConditionModel_WebhookID(t *testing.T) {
+	t.Parallel()
+
+	first, err := newTestCondition(3600, nil)
+	testutil.RequireEmptyError(t, err)
+	second, err := newTestCondition(3600, nil)
+	testutil.RequireEmptyError(t, err)
+
+	if first.IDWebhook.IsZero() {
+		t.Fatal("el id_webhook debe generarse en el constructor")
+	}
+	if first.IDWebhook == first.ID {
+		t.Error("el id_webhook no puede ser el _id de la condicion")
+	}
+	if first.IDWebhook == second.IDWebhook {
+		t.Error("cada condicion debe tener su propio id_webhook")
+	}
+}
+
+func TestNewWebhookConditionModel(t *testing.T) {
+	t.Parallel()
+
+	condition, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI sobrevendido en TradingView", typeCondition, 14400, testOwner, testVisibility)
+	testutil.RequireEmptyError(t, err)
+
+	if !condition.IsWebhookOnly || condition.IDWebhook.IsZero() || condition.IDWebhook == condition.ID {
+		t.Errorf("is_webhook_only = %v, id_webhook = %s, se esperaba de webhook con id propio", condition.IsWebhookOnly, condition.IDWebhook.Hex())
+	}
+	if condition.Tag != "RSI-BTC-4H" || condition.IDTypeCondition != typeCondition.ID || condition.TagTypeCondition != typeCondition.Tag {
+		t.Errorf("condicion = %+v, se esperaban los datos enviados", condition)
+	}
+	if condition.TagStatus != cmm.GenericStatusInactive.Tag {
+		t.Errorf("status = %s, se esperaba %s", condition.TagStatus, cmm.GenericStatusInactive.Tag)
+	}
+	if condition.IntervalSeconds == nil || *condition.IntervalSeconds != 14400 {
+		t.Errorf("interval_seconds = %v, se esperaba 14400", condition.IntervalSeconds)
+	}
+	// Sin vencimiento hasta la primera llamada del hook, y sin datos de cronjob
+	if condition.NextExecutionAt != nil || condition.LastExecutedAt != nil {
+		t.Errorf("next_execution_at = %v, last_executed_at = %v, se esperaban null", condition.NextExecutionAt, condition.LastExecutedAt)
+	}
+	if !condition.IDProvider.IsZero() || !condition.IDApi.IsZero() || condition.CallbackFunction != "" || condition.HttpRequest.URL != "" {
+		t.Errorf("condicion = %+v, una condicion de webhook no tiene proveedor, API ni callback", condition)
+	}
+	if condition.Metadata == nil || condition.ParametersCallback == nil {
+		t.Error("metadata y parameters_callback deben ser objetos vacios")
+	}
+}
+
+func TestNewWebhookConditionModel_MinInterval(t *testing.T) {
+	t.Parallel()
+
+	_, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI", typeCondition, cmm.ConditionMinIntervalSeconds-1, testOwner, testVisibility)
+	testutil.RequireTrackingCode(t, err, "MCONE002")
+}
+
+func TestNewWebhookConditionModel_AgentPendingForApprove(t *testing.T) {
+	t.Parallel()
+
+	condition, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI", typeCondition, 3600, agentOwner, testVisibility)
+	testutil.RequireEmptyError(t, err)
+
+	if condition.TagStatus != cmm.GenericStatusPendingForApprove.Tag {
+		t.Errorf("status = %s, la condicion de un agente nace en %s", condition.TagStatus, cmm.GenericStatusPendingForApprove.Tag)
+	}
+}
