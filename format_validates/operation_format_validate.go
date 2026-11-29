@@ -53,20 +53,21 @@ type UpdateTriggerFormat struct {
 
 var UpdateTriggerFormatValidate = common.FormatValidateMiddleware[UpdateTriggerFormat]
 
-// CreateConditionFormat datos para registrar una condicion sobre una API. Los valores de los parametros se envian
-// como texto y se validan contra el tipo de dato de la API en el data validate. Solo se crean condiciones que evalua
-// el cronjob: isWebhookOnly es opcional y si se envia debe ser false. El intervalo minimo es el del ticker (60s).
-// parametersCallback sigue las mismas reglas que parameters pero contra los parametros del callback.
-// La visibilidad se valida aparte con VisibilityFormatValidate
+// CreateConditionFormat datos para registrar una condicion. Con isWebhookOnly false (por defecto) la evalua el cronjob
+// sobre una API: los valores de los parametros se envian como texto y se validan contra el tipo de dato de la API en el
+// data validate, y parametersCallback sigue las mismas reglas contra los parametros del callback. Con isWebhookOnly true
+// el status solo cambia por POST /hook/condition: solo se usan tag, name, description, idTypeCondition e intervalSeconds
+// (vencimiento del status activo sin heartbeat); idApi, parameters, callbackFunction y parametersCallback se ignoran.
+// El intervalo minimo es el del ticker (60s). La visibilidad se valida aparte con VisibilityFormatValidate
 type CreateConditionFormat struct {
 	Tag                string            `json:"tag" validate:"required"`
 	Name               string            `json:"name" validate:"required"`
 	Description        string            `json:"description" validate:"required"`
 	IdTypeCondition    string            `json:"idTypeCondition" validate:"required,mongodb"`
-	IdApi              string            `json:"idApi" validate:"required,mongodb"`
-	IsWebhookOnly      bool              `json:"isWebhookOnly" validate:"isdefault"`
+	IdApi              string            `json:"idApi" validate:"required_if=IsWebhookOnly false,omitempty,mongodb"`
+	IsWebhookOnly      bool              `json:"isWebhookOnly"`
 	Parameters         map[string]string `json:"parameters"`
-	CallbackFunction   string            `json:"callbackFunction" validate:"required"`
+	CallbackFunction   string            `json:"callbackFunction" validate:"required_if=IsWebhookOnly false"`
 	ParametersCallback map[string]string `json:"parametersCallback"`
 	IntervalSeconds    int               `json:"intervalSeconds" validate:"required,min=60"`
 }
@@ -153,6 +154,36 @@ type ReviewTriggerFormat struct {
 }
 
 var ReviewTriggerFormatValidate = common.FormatValidateMiddleware[ReviewTriggerFormat]
+
+// ---------- Eliminar y revivir ----------
+
+// DeleteConditionFormat condicion activa o inactiva a eliminar (STATUS-DEAD)
+type DeleteConditionFormat struct {
+	IdCondition string `json:"idCondition" validate:"required,mongodb"`
+}
+
+var DeleteConditionFormatValidate = common.FormatValidateMiddleware[DeleteConditionFormat]
+
+// ReviveConditionFormat condicion eliminada a revivir
+type ReviveConditionFormat struct {
+	IdCondition string `json:"idCondition" validate:"required,mongodb"`
+}
+
+var ReviveConditionFormatValidate = common.FormatValidateMiddleware[ReviveConditionFormat]
+
+// DeleteTriggerFormat trigger activo o inactivo a eliminar (STATUS-DEAD)
+type DeleteTriggerFormat struct {
+	IdTrigger string `json:"idTrigger" validate:"required,mongodb"`
+}
+
+var DeleteTriggerFormatValidate = common.FormatValidateMiddleware[DeleteTriggerFormat]
+
+// ReviveTriggerFormat trigger eliminado a revivir
+type ReviveTriggerFormat struct {
+	IdTrigger string `json:"idTrigger" validate:"required,mongodb"`
+}
+
+var ReviveTriggerFormatValidate = common.FormatValidateMiddleware[ReviveTriggerFormat]
 
 // ---------- Portfolio ----------
 

@@ -39,9 +39,9 @@ func ListTriggersDataValidate(next http.Handler) http.Handler {
 		}
 
 		// Los triggers inactivos y reemplazados solo se listan con showReferences. Los pendientes de aprobacion y los no
-		// aprobados si, para revisar lo que crearon los agentes
+		// aprobados si, para revisar lo que crearon los agentes, y los eliminados para poder revivirlos
 		reviewable := status.Tag == cmm.GenericStatusPendingForApprove.Tag || status.Tag == cmm.GenericStatusNotApproved.Tag
-		listable := status.Tag == cmm.GenericStatusActive.Tag || reviewable
+		listable := status.Tag == cmm.GenericStatusActive.Tag || status.Tag == cmm.GenericStatusDead.Tag || reviewable
 		if !listable && !filters.ShowReferences {
 			res.Error("FAIL", "Para listar triggers inactivos o reemplazados se debe enviar showReferences=true", "DVLIS003", filters.TagStatus, cmm.NewEmptyErrorHandler())
 			return

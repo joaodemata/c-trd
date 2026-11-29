@@ -22,6 +22,7 @@ dev.api.{$CTRD_DOMAIN} {
 }
 
 # Frontend F-CTRD: archivos estaticos que publica el workflow de F-CTRD en /opt/ctrd/web/<entorno>
+# Solo produccion se indexa en buscadores: los demas entornos responden X-Robots-Tag noindex
 app.{$CTRD_DOMAIN} {
 	root * /srv/f-ctrd/prod
 	encode zstd gzip
@@ -30,18 +31,21 @@ app.{$CTRD_DOMAIN} {
 
 sandbox.app.{$CTRD_DOMAIN} {
 	root * /srv/f-ctrd/sandbox
+	header X-Robots-Tag "noindex, nofollow"
 	encode zstd gzip
 	file_server
 }
 
 qa.app.{$CTRD_DOMAIN} {
 	root * /srv/f-ctrd/qa
+	header X-Robots-Tag "noindex, nofollow"
 	encode zstd gzip
 	file_server
 }
 
 dev.app.{$CTRD_DOMAIN} {
 	root * /srv/f-ctrd/dev
+	header X-Robots-Tag "noindex, nofollow"
 	encode zstd gzip
 	file_server
 }

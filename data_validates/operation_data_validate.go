@@ -139,6 +139,11 @@ func UpdateTriggerDataValidate(next http.Handler) http.Handler {
 			res.Error("FAIL", "El trigger enviado no existe", "DVOPR018", payload.IdTrigger, cmm.NewEmptyErrorHandler())
 			return
 		}
+		// La version nueva nace activa: actualizarlo no puede saltarse las validaciones de revivirlo
+		if previousTrigger.TagStatus == cmm.GenericStatusDead.Tag {
+			res.Error("FAIL", "El trigger esta eliminado, revivalo antes de actualizarlo", "DVOPR089", payload.IdTrigger, cmm.NewEmptyErrorHandler())
+			return
+		}
 
 		// El tag puede ser el mismo del trigger anterior, que se borra en la misma transaccion
 		existing, err := services.GetTriggerByTagService(payload.Tag)
@@ -210,15 +215,15 @@ func validateTriggerReferences(idAsset string, idAction string, idTimeframe stri
 		return references, err
 	}
 
-	// Una condicion rechazada nunca se evalua: el trigger nunca pasaria a ACTIVE
-	notApproved := []string{}
+	// Una condicion rechazada o eliminada nunca se evalua: el trigger nunca pasaria a ACTIVE
+	unusable := []string{}
 	for _, condition := range conditions {
-		if condition.TagStatus == cmm.GenericStatusNotApproved.Tag {
-			notApproved = append(notApproved, condition.ID.Hex())
+		if models.IsConditionUnusable(condition.TagStatus) {
+			unusable = append(unusable, condition.ID.Hex())
 		}
 	}
-	if len(notApproved) > 0 {
-		return references, cmm.NewErrorHandler(fmt.Errorf("not approved %v", notApproved), "Las condiciones enviadas no fueron aprobadas: "+strings.Join(notApproved, ", "), cmm.LevelError, "DVOPR043")
+	if len(unusable) > 0 {
+		return references, cmm.NewErrorHandler(fmt.Errorf("unusable %v", unusable), "Las condiciones enviadas no fueron aprobadas o estan eliminadas: "+strings.Join(unusable, ", "), cmm.LevelError, "DVOPR043")
 	}
 
 	// Condiciones que no pueden cumplirse a la vez: la oportunidad nunca pasaria a ACTIVE
@@ -338,6 +343,13 @@ func CreateConditionDataValidate(next http.Handler) http.Handler {
 		}
 		if typeCondition.ID.IsZero() {
 			res.Error("FAIL", "El tipo de condicion enviado no existe", "DVOPR021", payload.IdTypeCondition, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		// Condicion de webhook: no tiene API, proveedor ni callback que validar
+		if payload.IsWebhookOnly {
+			r = cmm.SetInRequestContext(r, "typeCondition", &typeCondition)
+			next.ServeHTTP(w, r)
 			return
 		}
 
@@ -737,16 +749,201 @@ func ReviewTriggerDataValidate(next http.Handler) http.Handler {
 				return
 			}
 
-			notApproved := []string{}
+			unusable := []string{}
 			for _, condition := range conditions {
-				if condition.TagStatus == cmm.GenericStatusNotApproved.Tag {
-					notApproved = append(notApproved, condition.ID.Hex())
+				if models.IsConditionUnusable(condition.TagStatus) {
+					unusable = append(unusable, condition.ID.Hex())
 				}
 			}
-			if len(notApproved) > 0 {
-				res.Error("FAIL", "El trigger usa condiciones no aprobadas", "DVOPR044", notApproved, cmm.NewEmptyErrorHandler())
+			if len(unusable) > 0 {
+				res.Error("FAIL", "El trigger usa condiciones no aprobadas o eliminadas", "DVOPR044", unusable, cmm.NewEmptyErrorHandler())
 				return
 			}
+		}
+
+		r = cmm.SetInRequestContext(r, "trigger", &trigger)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---------- Eliminar y revivir ----------
+
+// isDeletableStatus solo se eliminan condiciones y triggers activos o inactivos: los pendientes y rechazados se
+// manejan con la revision
+func isDeletableStatus(tagStatus string) bool {
+	return tagStatus == cmm.GenericStatusActive.Tag || tagStatus == cmm.GenericStatusInactive.Tag
+}
+
+// DeleteConditionDataValidate valida que la condicion exista y este activa o inactiva. Deja la condicion en el
+// contexto (condition)
+func DeleteConditionDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.DeleteConditionFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR075", nil, err)
+			return
+		}
+
+		idCondition, err := cmm.ParseHexToObjectId(payload.IdCondition)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		found, err := services.GetConditionsByIDsService([]primitive.ObjectID{idCondition})
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if len(found) == 0 {
+			res.Error("FAIL", "La condicion enviada no existe", "DVOPR076", payload.IdCondition, cmm.NewEmptyErrorHandler())
+			return
+		}
+		condition := found[0]
+		if !isDeletableStatus(condition.TagStatus) {
+			res.Error("FAIL", "Solo se pueden eliminar condiciones activas o inactivas", "DVOPR077", condition.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "condition", &condition)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ReviveConditionDataValidate valida que la condicion exista y este eliminada. Deja la condicion en el contexto
+// (condition)
+func ReviveConditionDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.ReviveConditionFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR078", nil, err)
+			return
+		}
+
+		idCondition, err := cmm.ParseHexToObjectId(payload.IdCondition)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		found, err := services.GetConditionsByIDsService([]primitive.ObjectID{idCondition})
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if len(found) == 0 {
+			res.Error("FAIL", "La condicion enviada no existe", "DVOPR079", payload.IdCondition, cmm.NewEmptyErrorHandler())
+			return
+		}
+		condition := found[0]
+		if condition.TagStatus != cmm.GenericStatusDead.Tag {
+			res.Error("FAIL", "La condicion no esta eliminada", "DVOPR080", condition.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "condition", &condition)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// DeleteTriggerDataValidate valida que el trigger exista (version vigente) y este activo o inactivo. Deja el trigger en
+// el contexto (trigger)
+func DeleteTriggerDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.DeleteTriggerFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR081", nil, err)
+			return
+		}
+
+		idTrigger, err := cmm.ParseHexToObjectId(payload.IdTrigger)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		trigger, err := services.GetTriggerService(idTrigger)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if trigger.ID.IsZero() {
+			res.Error("FAIL", "El trigger enviado no existe", "DVOPR082", payload.IdTrigger, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if !isDeletableStatus(trigger.TagStatus) {
+			res.Error("FAIL", "Solo se pueden eliminar triggers activos o inactivos", "DVOPR083", trigger.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "trigger", &trigger)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ReviveTriggerDataValidate valida que el trigger exista y este eliminado, y que todas sus condiciones existan y
+// esten aprobadas y vivas (si no, nunca pasaria a ACTIVE). Deja el trigger en el contexto (trigger)
+func ReviveTriggerDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.ReviveTriggerFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR084", nil, err)
+			return
+		}
+
+		idTrigger, err := cmm.ParseHexToObjectId(payload.IdTrigger)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		trigger, err := services.GetTriggerService(idTrigger)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if trigger.ID.IsZero() {
+			res.Error("FAIL", "El trigger enviado no existe", "DVOPR085", payload.IdTrigger, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if trigger.TagStatus != cmm.GenericStatusDead.Tag {
+			res.Error("FAIL", "El trigger no esta eliminado", "DVOPR086", trigger.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		idConditions := make([]primitive.ObjectID, 0, len(trigger.Conditions))
+		for _, condition := range trigger.Conditions {
+			idConditions = append(idConditions, condition.IDCondition)
+		}
+
+		conditions, err := services.GetConditionsByIDsService(idConditions)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if len(conditions) != len(idConditions) {
+			res.Error("FAIL", "Alguna condicion del trigger ya no existe", "DVOPR087", payload.IdTrigger, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		// Pendientes, rechazadas o eliminadas: hay que revivirlas o crear otro trigger
+		notReady := []string{}
+		for _, condition := range conditions {
+			if models.IsConditionUnusable(condition.TagStatus) || condition.TagStatus == cmm.GenericStatusPendingForApprove.Tag {
+				notReady = append(notReady, condition.ID.Hex())
+			}
+		}
+		if len(notReady) > 0 {
+			res.Error("FAIL", "El trigger usa condiciones eliminadas, no aprobadas o pendientes de aprobacion. Revivalas primero", "DVOPR088", notReady, cmm.NewEmptyErrorHandler())
+			return
 		}
 
 		r = cmm.SetInRequestContext(r, "trigger", &trigger)
