@@ -194,3 +194,28 @@ func TestNewWebhookConditionModel_AgentPendingForApprove(t *testing.T) {
 		t.Errorf("status = %s, la condicion de un agente nace en %s", condition.TagStatus, cmm.GenericStatusPendingForApprove.Tag)
 	}
 }
+
+func TestIsConditionUnusable(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		tagStatus string
+		want      bool
+	}{
+		{"activa", cmm.GenericStatusActive.Tag, false},
+		{"inactiva", cmm.GenericStatusInactive.Tag, false},
+		{"pendiente de aprobacion", cmm.GenericStatusPendingForApprove.Tag, false},
+		{"no aprobada", cmm.GenericStatusNotApproved.Tag, true},
+		{"eliminada", cmm.GenericStatusDead.Tag, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := models.IsConditionUnusable(tt.tagStatus); got != tt.want {
+				t.Errorf("IsConditionUnusable(%s) = %v, se esperaba %v", tt.tagStatus, got, tt.want)
+			}
+		})
+	}
+}

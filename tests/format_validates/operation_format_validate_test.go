@@ -481,6 +481,14 @@ func TestReviewFormatValidate(t *testing.T) {
 		{"sin condicion", fv.ReviewConditionFormatValidate, map[string]any{"decision": "APPROVE"}, "CC003"},
 		{"borrar tesis", fv.DeleteAgentThesisFormatValidate, map[string]any{"idThesis": primitive.NewObjectID().Hex()}, ""},
 		{"borrar tesis sin id", fv.DeleteAgentThesisFormatValidate, map[string]any{}, "CC003"},
+		{"eliminar condicion", fv.DeleteConditionFormatValidate, map[string]any{"idCondition": primitive.NewObjectID().Hex()}, ""},
+		{"eliminar condicion sin id", fv.DeleteConditionFormatValidate, map[string]any{}, "CC003"},
+		{"revivir condicion id invalido", fv.ReviveConditionFormatValidate, map[string]any{"idCondition": "no-es-un-id"}, "CC003"},
+		{"revivir condicion", fv.ReviveConditionFormatValidate, map[string]any{"idCondition": primitive.NewObjectID().Hex()}, ""},
+		{"eliminar trigger", fv.DeleteTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex()}, ""},
+		{"eliminar trigger sin id", fv.DeleteTriggerFormatValidate, map[string]any{}, "CC003"},
+		{"revivir trigger", fv.ReviveTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex()}, ""},
+		{"revivir trigger id invalido", fv.ReviveTriggerFormatValidate, map[string]any{"idTrigger": "123"}, "CC003"},
 	}
 
 	for _, tt := range tests {

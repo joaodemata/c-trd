@@ -27,7 +27,14 @@ var (
 	// Rechazado por el super usuario: se conserva (sin borrado logico) pero el cronjob y el hook lo ignoran y ningun
 	// trigger nuevo o aprobado puede usar la condicion
 	GenericStatusNotApproved = CatalogStatus{ID: mustParseObjectId("6ae86ce7fbb7528939b5cf50"), Tag: "STATUS-NOT-APPROVED", Name: "No aprobado"}
+	// Eliminado por el super usuario (sin borrado logico): el cronjob no evalua la condicion, el hook no la acepta ni
+	// dispara el trigger y ningun trigger puede usarla. Revivir la condicion la deja inactiva y el trigger activo
+	GenericStatusDead = CatalogStatus{ID: mustParseObjectId("6b0af2dea92bada4641b4943"), Tag: "STATUS-DEAD", Name: "Eliminado"}
 )
+
+// CANCEL_REASON que usa el sistema: las oportunidades en curso de una condicion o un trigger eliminado se cancelan con
+// esta razon. No se ofrece a los agentes para las alertas de invalidacion
+var CancelReasonDeleted = CatalogStatus{ID: mustParseObjectId("6b0af2de0bbd50a0aea110bf"), Tag: "CANCEL-DELETED", Name: "La oportunidad fue eliminada."}
 
 // OPPORTUNITY_STATUS
 var (

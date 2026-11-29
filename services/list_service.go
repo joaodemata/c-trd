@@ -791,7 +791,8 @@ func GetTriggersService(Limit int, Page int, Search string, StartDate time.Time,
 	if !ShowReferences {
 		filter["logical_delete"] = false
 		filter["tag_status"] = cmm.GenericStatusActive.Tag
-		if TagStatus == cmm.GenericStatusPendingForApprove.Tag || TagStatus == cmm.GenericStatusNotApproved.Tag {
+		// Los eliminados tambien, para poder revivirlos
+		if TagStatus == cmm.GenericStatusPendingForApprove.Tag || TagStatus == cmm.GenericStatusNotApproved.Tag || TagStatus == cmm.GenericStatusDead.Tag {
 			filter["tag_status"] = TagStatus
 		}
 	} else if TagStatus != "" {
