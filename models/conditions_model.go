@@ -30,8 +30,12 @@ type ConditionsModelType struct {
 
 	// --- CAMPOS DE EJECUCIÓN Y WEBHOOKS ---
 	IsWebhookOnly bool `bson:"is_webhook_only" json:"isWebhookOnly" description:"Indica si el status solo cambia por webhook"`
+	// Id que recibe el hook de condiciones. Solo se envia al frontend al dueño de la condicion o al super usuario
+	// (el listado lo limpia para el resto); omitzero lo omite cuando esta vacio
+	IDWebhook primitive.ObjectID `bson:"id_webhook" json:"idWebhook,omitzero" description:"Id que recibe el hook de condiciones"`
 
-	// Solo si se valida por cronjob
+	// Cronjob: proxima evaluacion y frecuencia. Webhook: next_execution_at es cuando vence el status activo si el hook no
+	// lo vuelve a confirmar (last_executed_at + interval_seconds) y last_executed_at la ultima llamada del hook
 	NextExecutionAt *time.Time `bson:"next_execution_at" json:"nextExecutionAt" description:"Momento en el que el cronjob debe evaluar esta condición"`
 	IntervalSeconds *int       `bson:"interval_seconds" json:"intervalSeconds" description:"Frecuencia de actualización en segundos"`
 	LastExecutedAt  *time.Time `bson:"last_executed_at" json:"lastExecutedAt" description:"Última vez que se evaluó la condición"`
@@ -66,6 +70,14 @@ type ConditionsModelType struct {
 
 // Model pointer
 var ConditionsModel *mongo.Collection
+
+// Helpers
+
+// IsConditionUnusable indica si un trigger no puede usar una condicion con ese status: rechazada o eliminada nunca se
+// evalua, asi que la oportunidad nunca pasaria a ACTIVE
+func IsConditionUnusable(tagStatus string) bool {
+	return tagStatus == cmm.GenericStatusNotApproved.Tag || tagStatus == cmm.GenericStatusDead.Tag
+}
 
 // CONSTRUCTORS
 
@@ -114,6 +126,7 @@ func NewConditionModel(
 		Metadata:             map[string]any{},
 		ParametersCallback:   map[string]any{},
 		IsWebhookOnly:        false,
+		IDWebhook:            primitive.NewObjectID(),
 		IsProcessing:         false,
 		FailedAttempts:       0,
 		IDApi:                idApi,
@@ -153,6 +166,70 @@ func NewConditionModel(
 	}
 	condition.IntervalSeconds = &interval
 	condition.NextExecutionAt = &now
+
+	return condition, cmm.NewEmptyErrorHandler()
+}
+
+// NewWebhookConditionModel crea una condicion is_webhook_only: su status solo cambia por el hook de condiciones, sin
+// proveedor, API ni callback. Nace inactiva (o pendiente de aprobacion si la crea un agente) y sin vencimiento
+// (next_execution_at null) hasta la primera llamada del hook. intervalSeconds es cuanto dura el status activo sin que el
+// hook lo vuelva a confirmar. Metadata y parameters_callback se guardan como objeto vacio
+func NewWebhookConditionModel(
+	// --- Condicion ---
+	tag, name, description string,
+	// --- Tipo de condicion ---
+	typeCondition ConditionTypeData,
+	// --- Vencimiento del status activo ---
+	intervalSeconds int,
+	// --- Usuario y visibilidad ---
+	owner RecordOwnerData, visibility RecordVisibilityData,
+) (ConditionsModelType, *cmm.ErrorHandler) {
+	now := time.Now().UTC()
+
+	condition := ConditionsModelType{
+		ID:                   primitive.NewObjectID(),
+		Tag:                  tag,
+		Name:                 name,
+		Description:          description,
+		IDTypeCondition:      typeCondition.ID,
+		NameTypeCondition:    typeCondition.Name,
+		TagTypeCondition:     typeCondition.Tag,
+		Metadata:             map[string]any{},
+		ParametersCallback:   map[string]any{},
+		IsWebhookOnly:        true,
+		IDWebhook:            primitive.NewObjectID(),
+		IsProcessing:         false,
+		FailedAttempts:       0,
+		IDStatus:             cmm.GenericStatusInactive.ID,
+		TagStatus:            cmm.GenericStatusInactive.Tag,
+		Status:               cmm.GenericStatusInactive.Name,
+		RecordOwnerData:      owner,
+		RecordVisibilityData: recordVisibilityWithAllowedUsers(visibility),
+
+		// Auditoría
+		CoreDB:      os.Getenv("JM_CTRD_MDB_NAME"),
+		CoreVersion: "1.0.0", // TODO: poner version
+		UserDB:      os.Getenv("JM_CTRD_MDB_USER"),
+		SchemaDB:    "1.0.0", // TODO: mejorar estructura
+
+		CreatedDate:   now,
+		LastUpdatedAt: now,
+		LogicalDelete: false,
+	}
+
+	if intervalSeconds < cmm.ConditionMinIntervalSeconds {
+		return condition, cmm.NewErrorHandler(fmt.Errorf("interval_seconds %d", intervalSeconds), fmt.Sprintf("El intervalo minimo es de %d segundos", cmm.ConditionMinIntervalSeconds), cmm.LevelError, "MCONE002")
+	}
+
+	// La crea un agente: el hook la rechaza hasta que el super usuario la apruebe
+	if IsAgentOwner(owner) {
+		condition.IDStatus = cmm.GenericStatusPendingForApprove.ID
+		condition.TagStatus = cmm.GenericStatusPendingForApprove.Tag
+		condition.Status = cmm.GenericStatusPendingForApprove.Name
+	}
+
+	interval := intervalSeconds
+	condition.IntervalSeconds = &interval
 
 	return condition, cmm.NewEmptyErrorHandler()
 }

@@ -513,6 +513,9 @@ func TestFindIncompatibleConditionsService(t *testing.T) {
 	fredFallingOther.HttpRequest.QueryData = map[string]string{"series_id": "DGS10"}
 	fearOtherApi := incompatibleCondition("FearAndGreedGreed", map[string]any{})
 	fearOtherApi.IDApi = primitive.NewObjectID()
+	// Dos condiciones de webhook tienen API, request y callback vacios: no por eso son la misma condicion
+	webhookA := models.ConditionsModelType{ID: primitive.NewObjectID(), Tag: "WEBHOOK-A", IsWebhookOnly: true, ParametersCallback: map[string]any{}}
+	webhookB := models.ConditionsModelType{ID: primitive.NewObjectID(), Tag: "WEBHOOK-B", IsWebhookOnly: true, ParametersCallback: map[string]any{}}
 
 	tests := []struct {
 		name       string
@@ -524,6 +527,7 @@ func TestFindIncompatibleConditionsService(t *testing.T) {
 		{"zonas excluyentes", []models.ConditionsModelType{fear, incompatibleCondition("FearAndGreedGreed", map[string]any{})}, "excluyentes"},
 		{"zonas de otra API", []models.ConditionsModelType{fear, fearOtherApi}, ""},
 		{"misma condicion", []models.ConditionsModelType{fear, fearCopy}, "misma condicion"},
+		{"dos condiciones de webhook", []models.ConditionsModelType{webhookA, webhookB, fear}, ""},
 		{"FED excluyentes", []models.ConditionsModelType{incompatibleCondition("FedNextMeetingCutLikely", map[string]any{}), incompatibleCondition("FedNextMeetingHikeLikely", map[string]any{})}, "excluyentes"},
 		{"FRED misma serie", []models.ConditionsModelType{fredRising, incompatibleCondition("FredSeriesFalling", map[string]any{})}, "excluyentes"},
 		{"FRED otra serie", []models.ConditionsModelType{fredRising, fredFallingOther}, ""},
@@ -823,5 +827,66 @@ func TestPineCodeSha256Service(t *testing.T) {
 	want := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	if got == nil || *got != want {
 		t.Errorf("hash = %v, se esperaba %s", got, want)
+	}
+}
+
+func TestNewWebhookConditionStatusService(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		current      string
+		tagStatus    string
+		wantStatus   *cmm.CatalogStatus
+		wantTracking string
+	}{
+		{"inactiva pasa a activa", cmm.GenericStatusInactive.Tag, cmm.GenericStatusActive.Tag, &cmm.GenericStatusActive, ""},
+		{"activa pasa a inactiva", cmm.GenericStatusActive.Tag, cmm.GenericStatusInactive.Tag, &cmm.GenericStatusInactive, ""},
+		{"activa sigue activa", cmm.GenericStatusActive.Tag, cmm.GenericStatusActive.Tag, nil, ""},
+		{"inactiva sigue inactiva", cmm.GenericStatusInactive.Tag, cmm.GenericStatusInactive.Tag, nil, ""},
+		{"status no permitido", cmm.GenericStatusInactive.Tag, cmm.GenericStatusPendingForApprove.Tag, nil, "SOPRE115"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			condition := models.ConditionsModelType{TagStatus: tt.current}
+			status, err := services.NewWebhookConditionStatusService(condition, tt.tagStatus)
+
+			if tt.wantTracking != "" {
+				testutil.RequireTrackingCode(t, err, tt.wantTracking)
+				return
+			}
+			testutil.RequireEmptyError(t, err)
+
+			if tt.wantStatus == nil {
+				if status != nil {
+					t.Fatalf("status = %+v, se esperaba nil", *status)
+				}
+				return
+			}
+			if status == nil || *status != *tt.wantStatus {
+				t.Fatalf("status = %+v, se esperaba %+v", status, *tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestWebhookConditionExpiresAtService(t *testing.T) {
+	t.Parallel()
+
+	executedAt := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	interval := 7200
+	zero := 0
+
+	if got := services.WebhookConditionExpiresAtService(models.ConditionsModelType{IntervalSeconds: &interval}, executedAt); got == nil || !got.Equal(executedAt.Add(2*time.Hour)) {
+		t.Errorf("vencimiento = %v, se esperaba %v", got, executedAt.Add(2*time.Hour))
+	}
+	if got := services.WebhookConditionExpiresAtService(models.ConditionsModelType{}, executedAt); got != nil {
+		t.Errorf("sin interval_seconds vencimiento = %v, se esperaba nil (no vence)", *got)
+	}
+	if got := services.WebhookConditionExpiresAtService(models.ConditionsModelType{IntervalSeconds: &zero}, executedAt); got != nil {
+		t.Errorf("con interval_seconds 0 vencimiento = %v, se esperaba nil (no vence)", *got)
 	}
 }
