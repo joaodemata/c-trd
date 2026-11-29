@@ -78,6 +78,11 @@ func (f *fakeCtrd) handler(t *testing.T) http.Handler {
 			cmm.CatalogTypeAction:      {{"id": fakeIDAction, "tag": "BUY", "name": "Compra"}},
 			cmm.CatalogTypeCondition:   {{"id": fakeIDTypeCond, "tag": "SENTIMENT", "name": "Sentimiento"}},
 			cmm.CatalogTypeVisibility:  {{"id": fakeIDVisib, "tag": "VISIBILITY_PRIVATE", "name": "Privado"}},
+			// La razon del sistema (CANCEL-DELETED) no se ofrece al Pine Author
+			cmm.CatalogTypeCancelReason: {
+				{"id": "6ae86ce7b01de16516690098", "tag": "CANCEL-INVALIDATED", "name": "Invalidada"},
+				{"id": cmm.CancelReasonDeleted.ID.Hex(), "tag": cmm.CancelReasonDeleted.Tag, "name": cmm.CancelReasonDeleted.Name},
+			},
 		}
 		respond(w, "SUCCESS", map[string]any{"catalogs": catalogs[r.URL.Query().Get("typeCatalog")]})
 	})
@@ -192,7 +197,9 @@ func TestRunnerSuccess(t *testing.T) {
 
 	// Una condicion rechazada por el super usuario: el Trigger Composer no debe verla
 	rejected := map[string]any{"id": "6ae86ce7b01de16516690099", "tag": "FNG-RECHAZADA", "tagStatus": cmm.GenericStatusNotApproved.Tag}
-	fake := &fakeCtrd{conditions: []map[string]any{rejected}, rejectFirstTrigger: true}
+	// Una condicion eliminada por el super usuario: tampoco
+	dead := map[string]any{"id": "6ae86ce7b01de16516690097", "tag": "FNG-ELIMINADA", "tagStatus": cmm.GenericStatusDead.Tag}
+	fake := &fakeCtrd{conditions: []map[string]any{rejected, dead}, rejectFirstTrigger: true}
 	llm := &scriptedLLM{inputs: map[string][]string{}, responses: map[string][]string{
 		"Condition Designer": {"no tengo json", designerJSON()},
 		"Trigger Composer":   {composerJSON("BTC-1D-FEAR"), composerJSON("BTC-1D-FEAR-V2")},
@@ -225,6 +232,18 @@ func TestRunnerSuccess(t *testing.T) {
 	for _, input := range llm.inputs["Trigger Composer"] {
 		if strings.Contains(input, "FNG-RECHAZADA") {
 			t.Error("el Trigger Composer recibio una condicion no aprobada")
+		}
+		if strings.Contains(input, "FNG-ELIMINADA") {
+			t.Error("el Trigger Composer recibio una condicion eliminada")
+		}
+	}
+
+	for _, input := range llm.inputs["Pine Author"] {
+		if !strings.Contains(input, "CANCEL-INVALIDATED") {
+			t.Error("el Pine Author no recibio las razones de cancelacion")
+		}
+		if strings.Contains(input, cmm.CancelReasonDeleted.Tag) {
+			t.Error("el Pine Author recibio la razon de cancelacion del sistema")
 		}
 	}
 

@@ -586,3 +586,28 @@ func TestOutOfSyncConditions(t *testing.T) {
 		})
 	}
 }
+
+func TestNewExpiredWebhookResult(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	condition := models.ConditionsModelType{ID: primitive.NewObjectID(), IsWebhookOnly: true, TagStatus: cmm.GenericStatusActive.Tag}
+
+	result := cronjobs.NewExpiredWebhookResult(condition, now)
+	if result.Evaluated || result.Accepted {
+		t.Errorf("evaluated = %v, accepted = %v, un vencimiento no se evalua ni se cumple", result.Evaluated, result.Accepted)
+	}
+	if result.ErrorTrackingCode != "CJCHCE005" {
+		t.Errorf("tracking = %q, se esperaba CJCHCE005", result.ErrorTrackingCode)
+	}
+	if !result.ExecutedAt.Equal(now) || result.Condition.ID != condition.ID {
+		t.Errorf("resultado = %+v, se esperaba la condicion y la fecha enviadas", result)
+	}
+
+	// La evaluacion guarda el tracking code para distinguir el vencimiento de un false del hook
+	evaluation, err := cronjobs.NewConditionEvaluation(result)
+	testutil.RequireEmptyError(t, err)
+	if evaluation.ErrorTrackingCode == nil || *evaluation.ErrorTrackingCode != "CJCHCE005" || evaluation.Value != nil {
+		t.Errorf("evaluacion = %+v, se esperaba fallida con CJCHCE005 y sin valor", evaluation)
+	}
+}

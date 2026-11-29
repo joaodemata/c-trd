@@ -267,6 +267,48 @@ func CreateConditionController() http.HandlerFunc {
 			return
 		}
 
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		visibility, err := cmm.GetFromRequestContext[*models.RecordVisibilityData](r, "visibility")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		conditionType := models.ConditionTypeData{ID: typeCondition.ID, Tag: typeCondition.Tag, Name: typeCondition.Name}
+
+		// Condicion de webhook: su status solo cambia por POST /hook/condition con el idWebhook que se retorna
+		if payload.IsWebhookOnly {
+			condition, err := models.NewWebhookConditionModel(
+				payload.Tag, payload.Name, payload.Description,
+				conditionType,
+				payload.IntervalSeconds,
+				authSession.RecordOwnerData, *visibility,
+			)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+
+			idCondition, err := services.CreateConditionService(condition)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+
+			data := map[string]any{
+				"idCondition": idCondition,
+				"idWebhook":   condition.IDWebhook.Hex(),
+			}
+
+			res.Send(http.StatusCreated, "SUCCESS", "Condicion de webhook creada exitosamente", "COPR020", data)
+			return
+		}
+
 		parametersCallback, err := cmm.GetFromRequestContext[map[string]any](r, "parametersCallback")
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
@@ -291,22 +333,10 @@ func CreateConditionController() http.HandlerFunc {
 			return
 		}
 
-		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
-		if !err.IsEmtpy() {
-			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
-			return
-		}
-
-		visibility, err := cmm.GetFromRequestContext[*models.RecordVisibilityData](r, "visibility")
-		if !err.IsEmtpy() {
-			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
-			return
-		}
-
 		condition, err := models.NewConditionModel(
 			payload.Tag, payload.Name, payload.Description,
 			provider.ID, provider.Name,
-			models.ConditionTypeData{ID: typeCondition.ID, Tag: typeCondition.Tag, Name: typeCondition.Name},
+			conditionType,
 			api.ID,
 			models.ConditionCronjobData{
 				HttpRequest:        *httpRequest,
@@ -534,6 +564,103 @@ func ReviewTriggerController() http.HandlerFunc {
 
 		data := map[string]any{"idTrigger": trigger.ID.Hex(), "decision": payload.Decision}
 		res.Send(http.StatusOK, "SUCCESS", "Trigger revisado", "COPR011", data)
+	}
+}
+
+// ---------- Eliminar y revivir ----------
+
+// DeleteConditionController elimina la condicion (STATUS-DEAD), elimina los triggers que la usan y cancela las
+// oportunidades en curso de ambos. Las activas siguen su ciclo de vida
+func DeleteConditionController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		condition, err := cmm.GetFromRequestContext[*models.ConditionsModelType](r, "condition")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		cascade, err := services.DeleteConditionService(condition.ID, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		data := map[string]any{
+			"idCondition":           condition.ID.Hex(),
+			"deadTriggers":          cascade.DeadTriggers,
+			"canceledOpportunities": cascade.CanceledOpportunities,
+		}
+		res.Send(http.StatusOK, "SUCCESS", "Condicion eliminada", "COPR021", data)
+	}
+}
+
+// ReviveConditionController revive la condicion: vuelve a inactiva. Sus triggers se reviven aparte
+func ReviveConditionController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		condition, err := cmm.GetFromRequestContext[*models.ConditionsModelType](r, "condition")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.ReviveConditionService(*condition, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Condicion revivida", "COPR022", map[string]any{"idCondition": condition.ID.Hex()})
+	}
+}
+
+// DeleteTriggerController elimina el trigger (STATUS-DEAD) y cancela las oportunidades en curso de todas sus versiones.
+// Las activas siguen su ciclo de vida y se pueden seguir cancelando por el hook
+func DeleteTriggerController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		trigger, err := cmm.GetFromRequestContext[*models.TriggersModelType](r, "trigger")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		cascade, err := services.DeleteTriggerService(*trigger, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		data := map[string]any{
+			"idTrigger":             trigger.ID.Hex(),
+			"canceledOpportunities": cascade.CanceledOpportunities,
+		}
+		res.Send(http.StatusOK, "SUCCESS", "Trigger eliminado", "COPR023", data)
+	}
+}
+
+// ReviveTriggerController revive el trigger: vuelve a activo y el hook lo dispara de nuevo
+func ReviveTriggerController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		trigger, err := cmm.GetFromRequestContext[*models.TriggersModelType](r, "trigger")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.ReviveTriggerService(trigger.ID, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Trigger revivido", "COPR024", map[string]any{"idTrigger": trigger.ID.Hex()})
 	}
 }
 

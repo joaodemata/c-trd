@@ -165,7 +165,22 @@ func ListConditionsController() http.HandlerFunc {
 			return
 		}
 
-		conditions, total, err := services.GetConditionsService(payload.Limit, payload.Page, payload.Search, idStatuses)
+		// nil si el usuario no inicio sesion
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE028", nil, err)
+			return
+		}
+
+		// El id del webhook solo lo ve el dueño de la condicion o el super usuario, la consulta lo omite para el resto
+		var idUser primitive.ObjectID
+		isSuperUser := false
+		if authSession != nil {
+			idUser = authSession.IDUser
+			isSuperUser = authSession.TagTypePrivilege == cmm.UserPrivilegeSuperUser.Tag
+		}
+
+		conditions, total, err := services.GetConditionsService(payload.Limit, payload.Page, payload.Search, idStatuses, idUser, isSuperUser)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
 			return

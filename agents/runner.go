@@ -127,7 +127,7 @@ func (r *Runner) loadContext(ctx context.Context) (agentContext, *cmm.ErrorHandl
 		if !err.IsEmtpy() {
 			return data, err
 		}
-		data.Catalogs[typeCatalog] = catalogs
+		data.Catalogs[typeCatalog] = agentCatalogs(catalogs)
 	}
 	return data, cmm.NewEmptyErrorHandler()
 }
@@ -159,11 +159,23 @@ func summarizeConditions(conditions []models.ConditionsModelType) []conditionSum
 	return summaries
 }
 
-// usableConditions condiciones que un trigger puede usar: sin las que el super usuario rechazo
+// agentCatalogs catalogos que ven los agentes: sin la razon de cancelacion que usa el sistema al eliminar una condicion o
+// un trigger, que no es una invalidacion de mercado
+func agentCatalogs(catalogs []models.CatalogsModelType) []models.CatalogsModelType {
+	visible := make([]models.CatalogsModelType, 0, len(catalogs))
+	for _, catalog := range catalogs {
+		if catalog.ID != cmm.CancelReasonDeleted.ID {
+			visible = append(visible, catalog)
+		}
+	}
+	return visible
+}
+
+// usableConditions condiciones que un trigger puede usar: sin las que el super usuario rechazo o elimino
 func usableConditions(conditions []models.ConditionsModelType) []models.ConditionsModelType {
 	usable := make([]models.ConditionsModelType, 0, len(conditions))
 	for _, condition := range conditions {
-		if condition.TagStatus != cmm.GenericStatusNotApproved.Tag {
+		if !models.IsConditionUnusable(condition.TagStatus) {
 			usable = append(usable, condition)
 		}
 	}

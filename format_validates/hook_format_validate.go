@@ -29,3 +29,16 @@ type TriggerHookFormat struct {
 }
 
 var TriggerHookFormatValidate = common.FormatValidateMiddleware[TriggerHookFormat]
+
+// ConditionHookFormat status que envia un sistema externo para una condicion is_webhook_only
+type ConditionHookFormat struct {
+	// Id del webhook de la condicion (id_webhook), solo se aceptan condiciones is_webhook_only
+	IdWebhook string `json:"idWebhook" validate:"required,mongodb"`
+	// Nuevo status de la condicion (catalogo GENERIC_STATUS): solo activo o inactivo. El activo vence si el hook no lo
+	// vuelve a enviar antes de interval_seconds, entonces el cronjob pasa la condicion a inactiva
+	TagStatus string `json:"tagStatus" validate:"required,oneof=STATUS-ACTIVE STATUS-INACTIVE"`
+	// Objeto opcional que se guarda en la metadata de la condicion (reemplaza la anterior). Si no es un objeto JSON el Unmarshal falla
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
+
+var ConditionHookFormatValidate = common.FormatValidateMiddleware[ConditionHookFormat]
