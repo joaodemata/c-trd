@@ -43,8 +43,8 @@ func GetCronjobConditionsService() ([]models.ConditionsModelType, *cmm.ErrorHand
 		"is_webhook_only": false,
 		"is_processing":   false,
 		"logical_delete":  false,
-		// Las condiciones pendientes de aprobacion o no aprobadas no se evaluan (no consumen APIs externas)
-		"tag_status": bson.M{"$nin": []string{cmm.GenericStatusPendingForApprove.Tag, cmm.GenericStatusNotApproved.Tag}},
+		// Las condiciones pendientes de aprobacion, no aprobadas o eliminadas no se evaluan (no consumen APIs externas)
+		"tag_status": bson.M{"$nin": []string{cmm.GenericStatusPendingForApprove.Tag, cmm.GenericStatusNotApproved.Tag, cmm.GenericStatusDead.Tag}},
 	}
 
 	// Opciones del Query
@@ -191,8 +191,10 @@ func UpdateConditionsExecutionService(ctx context.Context, updates []ConditionEx
 			set["status"] = u.NewStatus.Name
 		}
 
+		// Si la eliminaron mientras se evaluaba no se pisa STATUS-DEAD; su lock lo libera revivirla
+		filter := bson.M{"_id": u.IDCondition, "tag_status": bson.M{"$ne": cmm.GenericStatusDead.Tag}}
 		writes = append(writes, mongo.NewUpdateOneModel().
-			SetFilter(bson.M{"_id": u.IDCondition}).
+			SetFilter(filter).
 			SetUpdate(bson.M{"$set": set}))
 	}
 

@@ -25,6 +25,13 @@ func operationRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Put("/operation/review/condition", controllers.ReviewConditionController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviewConditionFormatValidate, dv.ReviewConditionDataValidate)
 	api.Put("/operation/review/trigger", controllers.ReviewTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviewTriggerFormatValidate, dv.ReviewTriggerDataValidate)
 
+	// Eliminar (STATUS-DEAD, sin borrado logico) y revivir (super usuario). Eliminar una condicion elimina sus triggers y
+	// ambos cancelan las oportunidades en curso; revivir la condicion la deja inactiva y el trigger se revive aparte
+	api.Put("/operation/delete/condition", controllers.DeleteConditionController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.DeleteConditionFormatValidate, dv.DeleteConditionDataValidate)
+	api.Put("/operation/revive/condition", controllers.ReviveConditionController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviveConditionFormatValidate, dv.ReviveConditionDataValidate)
+	api.Put("/operation/delete/trigger", controllers.DeleteTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.DeleteTriggerFormatValidate, dv.DeleteTriggerDataValidate)
+	api.Put("/operation/revive/trigger", controllers.ReviveTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviveTriggerFormatValidate, dv.ReviveTriggerDataValidate)
+
 	// Cola de tesis de los agentes (super usuario)
 	api.Post("/operation/create/agent_thesis", controllers.CreateAgentThesisController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.CreateAgentThesisFormatValidate, dv.CreateAgentThesisDataValidate)
 	api.Put("/operation/delete/agent_thesis", controllers.DeleteAgentThesisController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.DeleteAgentThesisFormatValidate, dv.DeleteAgentThesisDataValidate)

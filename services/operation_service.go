@@ -1279,6 +1279,292 @@ func ReviewTriggerService(idTrigger primitive.ObjectID, approve bool, idConditio
 	return cmm.NewEmptyErrorHandler()
 }
 
+// ---------- Eliminar y revivir condiciones y triggers ----------
+
+// Status que se pueden eliminar: los pendientes y rechazados se manejan con la revision
+var deletableStatusTags = []string{cmm.GenericStatusActive.Tag, cmm.GenericStatusInactive.Tag}
+
+// DeadCascadeResult lo que arrastro eliminar una condicion o un trigger
+type DeadCascadeResult struct {
+	DeadTriggers          int64
+	CanceledOpportunities int64
+}
+
+// deadSet campos para dejar una condicion o un trigger en STATUS-DEAD (sin borrado logico, se puede revivir)
+func deadSet(now time.Time) bson.M {
+	return bson.M{
+		"id_status":       cmm.GenericStatusDead.ID,
+		"tag_status":      cmm.GenericStatusDead.Tag,
+		"status":          cmm.GenericStatusDead.Name,
+		"last_updated_at": now,
+	}
+}
+
+// triggerChainIDsService ids de todas las versiones (tambien las reemplazadas) de las cadenas con esas raices.
+// Recibe el ctx de la transaccion
+func triggerChainIDsService(sessCtx mongo.SessionContext, roots []primitive.ObjectID) ([]primitive.ObjectID, *cmm.ErrorHandler) {
+	ids := make([]primitive.ObjectID, 0)
+	if len(roots) == 0 {
+		return ids, cmm.NewEmptyErrorHandler()
+	}
+
+	filter := bson.M{"$or": []bson.M{
+		{"_id": bson.M{"$in": roots}},
+		{"id_reference_root": bson.M{"$in": roots}},
+	}}
+	opts := options.Find().SetProjection(bson.M{"_id": 1})
+
+	cursor, err := models.TriggersModel.Find(sessCtx, filter, opts)
+	if err != nil {
+		return ids, cmm.NewErrorHandler(err, "Error consultando las versiones de los triggers.", cmm.LevelDatabase, "SOPRE123")
+	}
+	defer cursor.Close(sessCtx)
+
+	var versions []models.TriggersModelType
+	if err = cursor.All(sessCtx, &versions); err != nil {
+		return ids, cmm.NewErrorHandler(err, "Error decodificando las versiones de los triggers.", cmm.LevelDatabase, "SOPRE124")
+	}
+	for _, version := range versions {
+		ids = append(ids, version.ID)
+	}
+
+	return ids, cmm.NewEmptyErrorHandler()
+}
+
+// cancelDeletedOpportunitiesService cancela con la razon CANCEL-DELETED las oportunidades en curso que cumplan match.
+// Las activas siguen su ciclo de vida. price_achieved queda null porque nunca se activaron. Recibe el ctx de la
+// transaccion
+func cancelDeletedOpportunitiesService(sessCtx mongo.SessionContext, match bson.M, now time.Time) (int64, *cmm.ErrorHandler) {
+	filter := bson.M{
+		"tag_status":     cmm.OpportunityStatusOngoing.Tag,
+		"logical_delete": false,
+		"$and":           []bson.M{match},
+	}
+	update := bson.M{
+		"$set": bson.M{
+			"id_status":         cmm.OpportunityStatusCanceled.ID,
+			"tag_status":        cmm.OpportunityStatusCanceled.Tag,
+			"status":            cmm.OpportunityStatusCanceled.Name,
+			"id_cancel":         cmm.CancelReasonDeleted.ID,
+			"tag_cancel_reason": cmm.CancelReasonDeleted.Tag,
+			"cancel_reason":     cmm.CancelReasonDeleted.Name,
+			"last_updated_at":   now,
+		},
+	}
+
+	result, err := models.OpportunitiesModel.UpdateMany(sessCtx, filter, update)
+	if err != nil {
+		return 0, cmm.NewErrorHandler(err, "Error cancelando las oportunidades en curso.", cmm.LevelDatabase, "SOPRE125")
+	}
+
+	return result.ModifiedCount, cmm.NewEmptyErrorHandler()
+}
+
+// DeleteConditionService elimina una condicion activa o inactiva en una transaccion (STATUS-DEAD): tambien elimina los
+// triggers activos o inactivos que la usan y cancela las oportunidades en curso que la usan o que son de esos triggers
+// (todas sus versiones). Los triggers pendientes de aprobacion no se tocan: aprobarlos queda bloqueado por la condicion
+// eliminada. Requiere que MongoDB sea un replica set
+func DeleteConditionService(idCondition primitive.ObjectID, now time.Time) (DeadCascadeResult, *cmm.ErrorHandler) {
+	var cascade DeadCascadeResult
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	// Usamos cmm.Database porque cmm.AppConfig puede ser nil al iniciar
+	session, err := cmm.Database.Client().StartSession()
+	if err != nil {
+		return cascade, cmm.NewErrorHandler(err, "Error iniciando la sesion de MongoDB.", cmm.LevelDatabase, "SOPRE126")
+	}
+	defer session.EndSession(ctx)
+
+	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
+		// El callback se puede reintentar: reiniciamos el resultado
+		cascade = DeadCascadeResult{}
+
+		// A. La condicion. Si cambio de status desde la validacion no se elimina
+		filter := bson.M{"_id": idCondition, "tag_status": bson.M{"$in": deletableStatusTags}, "logical_delete": false}
+		result, errUpdate := models.ConditionsModel.UpdateOne(sessCtx, filter, bson.M{"$set": deadSet(now)})
+		if errUpdate != nil {
+			return nil, cmm.NewErrorHandler(errUpdate, "Error eliminando la condicion.", cmm.LevelDatabase, "SOPRE127")
+		}
+		if result.MatchedCount == 0 {
+			return nil, cmm.NewErrorHandler(fmt.Errorf("condition %s", idCondition.Hex()), "La condicion ya fue eliminada o cambio de status.", cmm.LevelError, "SOPRE128")
+		}
+
+		// B. Los triggers vigentes que la usan
+		triggersFilter := bson.M{"conditions.id_condition": idCondition, "tag_status": bson.M{"$in": deletableStatusTags}, "logical_delete": false}
+		cursor, errFind := models.TriggersModel.Find(sessCtx, triggersFilter, options.Find().SetProjection(bson.M{"_id": 1, "id_reference_root": 1}))
+		if errFind != nil {
+			return nil, cmm.NewErrorHandler(errFind, "Error consultando los triggers de la condicion.", cmm.LevelDatabase, "SOPRE129")
+		}
+		var triggers []models.TriggersModelType
+		if errDecode := cursor.All(sessCtx, &triggers); errDecode != nil {
+			return nil, cmm.NewErrorHandler(errDecode, "Error decodificando los triggers de la condicion.", cmm.LevelDatabase, "SOPRE130")
+		}
+
+		idTriggers := make([]primitive.ObjectID, 0, len(triggers))
+		roots := make([]primitive.ObjectID, 0, len(triggers))
+		for _, trigger := range triggers {
+			idTriggers = append(idTriggers, trigger.ID)
+			roots = append(roots, models.TriggerReferenceRoot(trigger))
+		}
+
+		// C. Eliminamos esos triggers
+		if len(idTriggers) > 0 {
+			resultTriggers, errTriggers := models.TriggersModel.UpdateMany(sessCtx, bson.M{"_id": bson.M{"$in": idTriggers}}, bson.M{"$set": deadSet(now)})
+			if errTriggers != nil {
+				return nil, cmm.NewErrorHandler(errTriggers, "Error eliminando los triggers de la condicion.", cmm.LevelDatabase, "SOPRE131")
+			}
+			cascade.DeadTriggers = resultTriggers.ModifiedCount
+		}
+
+		// D. Oportunidades en curso de la condicion o de cualquier version de esos triggers
+		chain, errChain := triggerChainIDsService(sessCtx, roots)
+		if !errChain.IsEmtpy() {
+			return nil, errChain
+		}
+		match := bson.M{"$or": []bson.M{
+			{"conditions.id_condition": idCondition},
+			{"id_trigger": bson.M{"$in": chain}},
+		}}
+		canceled, errCancel := cancelDeletedOpportunitiesService(sessCtx, match, now)
+		if !errCancel.IsEmtpy() {
+			return nil, errCancel
+		}
+		cascade.CanceledOpportunities = canceled
+
+		return nil, nil
+	}, txnOpts)
+	if err != nil {
+		// Conservamos el tracking code del paso que fallo dentro de la transaccion
+		var handler *cmm.ErrorHandler
+		if errors.As(err, &handler) {
+			return DeadCascadeResult{}, handler
+		}
+		return DeadCascadeResult{}, cmm.NewErrorHandler(err, "Transaccion abortada eliminando la condicion.", cmm.LevelDatabase, "SOPRE132")
+	}
+
+	return cascade, cmm.NewEmptyErrorHandler()
+}
+
+// DeleteTriggerService elimina un trigger activo o inactivo en una transaccion (STATUS-DEAD) y cancela las oportunidades
+// en curso de todas sus versiones. Requiere que MongoDB sea un replica set
+func DeleteTriggerService(trigger models.TriggersModelType, now time.Time) (DeadCascadeResult, *cmm.ErrorHandler) {
+	var cascade DeadCascadeResult
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	// Usamos cmm.Database porque cmm.AppConfig puede ser nil al iniciar
+	session, err := cmm.Database.Client().StartSession()
+	if err != nil {
+		return cascade, cmm.NewErrorHandler(err, "Error iniciando la sesion de MongoDB.", cmm.LevelDatabase, "SOPRE133")
+	}
+	defer session.EndSession(ctx)
+
+	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
+		// El callback se puede reintentar: reiniciamos el resultado
+		cascade = DeadCascadeResult{}
+
+		// A. El trigger. Si cambio de status o lo reemplazaron desde la validacion no se elimina
+		filter := bson.M{"_id": trigger.ID, "tag_status": bson.M{"$in": deletableStatusTags}, "logical_delete": false}
+		result, errUpdate := models.TriggersModel.UpdateOne(sessCtx, filter, bson.M{"$set": deadSet(now)})
+		if errUpdate != nil {
+			return nil, cmm.NewErrorHandler(errUpdate, "Error eliminando el trigger.", cmm.LevelDatabase, "SOPRE134")
+		}
+		if result.MatchedCount == 0 {
+			return nil, cmm.NewErrorHandler(fmt.Errorf("trigger %s", trigger.ID.Hex()), "El trigger ya fue eliminado, reemplazado o cambio de status.", cmm.LevelError, "SOPRE135")
+		}
+		cascade.DeadTriggers = result.ModifiedCount
+
+		// B. Oportunidades en curso de cualquier version del trigger
+		chain, errChain := triggerChainIDsService(sessCtx, []primitive.ObjectID{models.TriggerReferenceRoot(trigger)})
+		if !errChain.IsEmtpy() {
+			return nil, errChain
+		}
+		canceled, errCancel := cancelDeletedOpportunitiesService(sessCtx, bson.M{"id_trigger": bson.M{"$in": chain}}, now)
+		if !errCancel.IsEmtpy() {
+			return nil, errCancel
+		}
+		cascade.CanceledOpportunities = canceled
+
+		return nil, nil
+	}, txnOpts)
+	if err != nil {
+		var handler *cmm.ErrorHandler
+		if errors.As(err, &handler) {
+			return DeadCascadeResult{}, handler
+		}
+		return DeadCascadeResult{}, cmm.NewErrorHandler(err, "Transaccion abortada eliminando el trigger.", cmm.LevelDatabase, "SOPRE136")
+	}
+
+	return cascade, cmm.NewEmptyErrorHandler()
+}
+
+// ReviveConditionService revive una condicion eliminada: vuelve a inactiva como recien creada. La de cronjob se evalua
+// en el siguiente ciclo; la de webhook queda sin vencimiento hasta la siguiente llamada del hook. Libera el lock por si
+// la eliminaron mientras el cronjob la evaluaba. Sus triggers siguen eliminados hasta que se revivan
+func ReviveConditionService(condition models.ConditionsModelType, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	var nextExecutionAt *time.Time
+	if !condition.IsWebhookOnly {
+		nextExecutionAt = &now
+	}
+
+	filter := bson.M{"_id": condition.ID, "tag_status": cmm.GenericStatusDead.Tag, "logical_delete": false}
+	update := bson.M{
+		"$set": bson.M{
+			"id_status":         cmm.GenericStatusInactive.ID,
+			"tag_status":        cmm.GenericStatusInactive.Tag,
+			"status":            cmm.GenericStatusInactive.Name,
+			"next_execution_at": nextExecutionAt,
+			"failed_attempts":   0,
+			"is_processing":     false,
+			"last_updated_at":   now,
+		},
+	}
+
+	result, err := models.ConditionsModel.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error reviviendo la condicion.", cmm.LevelDatabase, "SOPRE137")
+	}
+	if result.MatchedCount == 0 {
+		return cmm.NewErrorHandler(fmt.Errorf("condition %s", condition.ID.Hex()), "La condicion ya no esta eliminada.", cmm.LevelError, "SOPRE138")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
+// ReviveTriggerService revive un trigger eliminado: vuelve a activo y el hook lo dispara de nuevo
+func ReviveTriggerService(idTrigger primitive.ObjectID, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"_id": idTrigger, "tag_status": cmm.GenericStatusDead.Tag, "logical_delete": false}
+	update := bson.M{
+		"$set": bson.M{
+			"id_status":       cmm.GenericStatusActive.ID,
+			"tag_status":      cmm.GenericStatusActive.Tag,
+			"status":          cmm.GenericStatusActive.Name,
+			"last_updated_at": now,
+		},
+	}
+
+	result, err := models.TriggersModel.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error reviviendo el trigger.", cmm.LevelDatabase, "SOPRE139")
+	}
+	if result.MatchedCount == 0 {
+		return cmm.NewErrorHandler(fmt.Errorf("trigger %s", idTrigger.Hex()), "El trigger ya no esta eliminado.", cmm.LevelError, "SOPRE140")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
 // ---------- Portfolio y transacciones ----------
 
 // Margen para comparar cantidades en float64: una venta puede superar por redondeo la cantidad disponible

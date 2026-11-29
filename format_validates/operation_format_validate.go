@@ -155,6 +155,36 @@ type ReviewTriggerFormat struct {
 
 var ReviewTriggerFormatValidate = common.FormatValidateMiddleware[ReviewTriggerFormat]
 
+// ---------- Eliminar y revivir ----------
+
+// DeleteConditionFormat condicion activa o inactiva a eliminar (STATUS-DEAD)
+type DeleteConditionFormat struct {
+	IdCondition string `json:"idCondition" validate:"required,mongodb"`
+}
+
+var DeleteConditionFormatValidate = common.FormatValidateMiddleware[DeleteConditionFormat]
+
+// ReviveConditionFormat condicion eliminada a revivir
+type ReviveConditionFormat struct {
+	IdCondition string `json:"idCondition" validate:"required,mongodb"`
+}
+
+var ReviveConditionFormatValidate = common.FormatValidateMiddleware[ReviveConditionFormat]
+
+// DeleteTriggerFormat trigger activo o inactivo a eliminar (STATUS-DEAD)
+type DeleteTriggerFormat struct {
+	IdTrigger string `json:"idTrigger" validate:"required,mongodb"`
+}
+
+var DeleteTriggerFormatValidate = common.FormatValidateMiddleware[DeleteTriggerFormat]
+
+// ReviveTriggerFormat trigger eliminado a revivir
+type ReviveTriggerFormat struct {
+	IdTrigger string `json:"idTrigger" validate:"required,mongodb"`
+}
+
+var ReviveTriggerFormatValidate = common.FormatValidateMiddleware[ReviveTriggerFormat]
+
 // ---------- Portfolio ----------
 
 // CreatePortfolioFormat datos para crear un portfolio. El tag no se puede repetir entre los portfolios del usuario

@@ -91,6 +91,13 @@ func TriggerHookDataValidate(next http.Handler) http.Handler {
 			return
 		}
 
+		// Un trigger eliminado (o inactivo) no abre oportunidades. Va despues de la cancelacion para que la oportunidad
+		// activa que dejo pueda seguir cancelandose desde TradingView
+		if triggerData.TagStatus != cmm.GenericStatusActive.Tag {
+			res.Error("FAIL", "Este trigger actualmente no esta activo, si desea volver a usarlo reactivelo.", "DVHOOK012", payload.IdWebhook, cmm.NewEmptyErrorHandler())
+			return
+		}
+
 		// Buscamos el status actual de las condiciones del trigger para copiarlas a la oportunidad
 		idConditions := make([]primitive.ObjectID, 0, len(triggerData.Conditions))
 		for _, condition := range triggerData.Conditions {
@@ -155,6 +162,10 @@ func ConditionHookDataValidate(next http.Handler) http.Handler {
 		}
 		if condition.TagStatus == cmm.GenericStatusNotApproved.Tag {
 			res.Error("FAIL", "La condicion no fue aprobada", "DVHOOK011", payload.IdWebhook, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if condition.TagStatus == cmm.GenericStatusDead.Tag {
+			res.Error("FAIL", "La condicion actualmente no esta activa, si desea volver a usarla reactivela.", "DVHOOK013", payload.IdWebhook, cmm.NewEmptyErrorHandler())
 			return
 		}
 

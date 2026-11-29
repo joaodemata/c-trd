@@ -71,6 +71,14 @@ type ConditionsModelType struct {
 // Model pointer
 var ConditionsModel *mongo.Collection
 
+// Helpers
+
+// IsConditionUnusable indica si un trigger no puede usar una condicion con ese status: rechazada o eliminada nunca se
+// evalua, asi que la oportunidad nunca pasaria a ACTIVE
+func IsConditionUnusable(tagStatus string) bool {
+	return tagStatus == cmm.GenericStatusNotApproved.Tag || tagStatus == cmm.GenericStatusDead.Tag
+}
+
 // CONSTRUCTORS
 
 // ConditionCronjobData datos con los que el cronjob evalua la condicion

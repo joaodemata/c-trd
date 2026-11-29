@@ -567,6 +567,103 @@ func ReviewTriggerController() http.HandlerFunc {
 	}
 }
 
+// ---------- Eliminar y revivir ----------
+
+// DeleteConditionController elimina la condicion (STATUS-DEAD), elimina los triggers que la usan y cancela las
+// oportunidades en curso de ambos. Las activas siguen su ciclo de vida
+func DeleteConditionController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		condition, err := cmm.GetFromRequestContext[*models.ConditionsModelType](r, "condition")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		cascade, err := services.DeleteConditionService(condition.ID, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		data := map[string]any{
+			"idCondition":           condition.ID.Hex(),
+			"deadTriggers":          cascade.DeadTriggers,
+			"canceledOpportunities": cascade.CanceledOpportunities,
+		}
+		res.Send(http.StatusOK, "SUCCESS", "Condicion eliminada", "COPR021", data)
+	}
+}
+
+// ReviveConditionController revive la condicion: vuelve a inactiva. Sus triggers se reviven aparte
+func ReviveConditionController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		condition, err := cmm.GetFromRequestContext[*models.ConditionsModelType](r, "condition")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.ReviveConditionService(*condition, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Condicion revivida", "COPR022", map[string]any{"idCondition": condition.ID.Hex()})
+	}
+}
+
+// DeleteTriggerController elimina el trigger (STATUS-DEAD) y cancela las oportunidades en curso de todas sus versiones.
+// Las activas siguen su ciclo de vida y se pueden seguir cancelando por el hook
+func DeleteTriggerController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		trigger, err := cmm.GetFromRequestContext[*models.TriggersModelType](r, "trigger")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		cascade, err := services.DeleteTriggerService(*trigger, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		data := map[string]any{
+			"idTrigger":             trigger.ID.Hex(),
+			"canceledOpportunities": cascade.CanceledOpportunities,
+		}
+		res.Send(http.StatusOK, "SUCCESS", "Trigger eliminado", "COPR023", data)
+	}
+}
+
+// ReviveTriggerController revive el trigger: vuelve a activo y el hook lo dispara de nuevo
+func ReviveTriggerController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		trigger, err := cmm.GetFromRequestContext[*models.TriggersModelType](r, "trigger")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.ReviveTriggerService(trigger.ID, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Trigger revivido", "COPR024", map[string]any{"idTrigger": trigger.ID.Hex()})
+	}
+}
+
 // ---------- Portfolio ----------
 
 // CreatePortfolioController crea un portfolio vacio del usuario de la sesion
