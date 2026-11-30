@@ -33,6 +33,7 @@ const (
 type fakeCtrd struct {
 	mu                 sync.Mutex
 	conditions         []map[string]any
+	conditionBodies    []map[string]any
 	triggerBodies      []map[string]any
 	rejectFirstTrigger bool
 	finishes           []agents.FinishRunRequest
@@ -93,6 +94,7 @@ func (f *fakeCtrd) handler(t *testing.T) http.Handler {
 			t.Errorf("la condicion se envio con rationale")
 		}
 		f.mu.Lock()
+		f.conditionBodies = append(f.conditionBodies, body)
 		f.conditions = append(f.conditions, map[string]any{
 			"id": fakeIDCondition, "tag": body["tag"], "callbackFunction": body["callbackFunction"],
 			"intervalSeconds": body["intervalSeconds"], "parametersCallback": map[string]any{"threshold": 25},
@@ -139,7 +141,7 @@ func (s *scriptedLLM) Complete(ctx context.Context, systemPrompt string, input s
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, agent := range []string{"Condition Designer", "Trigger Composer", "Pine Author"} {
+	for _, agent := range []string{"Condition Designer", "Trigger Composer", "Pine Condition Author", "Pine Author"} {
 		if strings.Contains(systemPrompt, agent) {
 			s.inputs[agent] = append(s.inputs[agent], input)
 			if len(s.responses[agent]) == 0 {
@@ -260,6 +262,106 @@ func TestRunnerSuccess(t *testing.T) {
 		if !strings.Contains(code, `"CTRD_SIGNAL_BTC-1D-FEAR-V2"`) || strings.Contains(code, `"CTRD_SIGNAL_BTC-1D-FEAR"`) {
 			t.Errorf("los plot del backtest no cambiaron al tag nuevo: %s", code)
 		}
+	}
+}
+
+// designerWebhookJSON el designer pide una condicion de webhook en 1D (2 velas = 172800 s)
+func designerWebhookJSON() string {
+	return fmt.Sprintf(`{"status":"OK","reusedConditions":[],"conditions":[{"tag":"DXY-BELOW-SMA200","name":"DXY bajo SMA 200",
+"description":"Dolar debil","idTypeCondition":%q,"isWebhookOnly":true,"idApi":"","parameters":{},
+"callbackFunction":"","parametersCallback":{},"intervalSeconds":172800,"idTypeVisibility":%q,"allowedUsers":[],
+"rationale":"dolar debil favorece riesgo","directionCheck":"RISK_FILTER",
+"webhook":{"chartSymbol":"TVC:DXY","idCandlestickTimeframe":%q,"brief":"close < SMA(200) diaria"}}],
+"technicalHints":[],"missingCallbacks":[],"questions":[]}`, fakeIDTypeCond, fakeIDVisib, fakeIDTimeframe)
+}
+
+func pineConditionJSON(out agents.PineConditionOutput) string {
+	encoded, _ := json.Marshal(out)
+	return string(encoded)
+}
+
+// TestRunnerWebhookCondition: el Pine Author (modo condicion) corrige su codigo y la condicion de webhook se crea con
+// el codigo, sin API ni callback; despues el flujo del trigger sigue igual
+func TestRunnerWebhookCondition(t *testing.T) {
+	t.Parallel()
+
+	invalid := validPineCondition()
+	invalid.PineIndicator = strings.Replace(invalid.PineIndicator, "{{ID_WEBHOOK}}", "abc", 1)
+
+	fake := &fakeCtrd{conditions: []map[string]any{}}
+	llm := &scriptedLLM{inputs: map[string][]string{}, responses: map[string][]string{
+		"Condition Designer":    {designerWebhookJSON()},
+		"Pine Condition Author": {pineConditionJSON(invalid), pineConditionJSON(validPineCondition())},
+		"Trigger Composer":      {composerJSON("BTC-1D-DXY")},
+		"Pine Author":           {pineJSON("BTC-1D-DXY")},
+	}}
+	runner, _ := newRunner(t, fake, llm)
+
+	testutil.RequireEmptyError(t, runner.Run(context.Background()))
+
+	if len(fake.finishes) != 1 || fake.finishes[0].TagStatus != cmm.AgentRunStatusSuccess.Tag {
+		t.Fatalf("cierre = %+v", fake.finishes)
+	}
+
+	gotSteps := []string{}
+	for _, step := range fake.finishes[0].Steps {
+		gotSteps = append(gotSteps, fmt.Sprintf("%s#%d:%d", step.Agent, step.Attempt, len(step.Problems)))
+	}
+	wantSteps := []string{"PINE_AUTHOR#1:1", "PINE_AUTHOR#2:0", "CONDITION_DESIGNER#1:0", "PINE_AUTHOR#3:0", "TRIGGER_COMPOSER#1:0"}
+	if strings.Join(gotSteps, ",") != strings.Join(wantSteps, ",") {
+		t.Errorf("pasos = %v, se esperaba %v", gotSteps, wantSteps)
+	}
+
+	// El Pine Author recibe la especificacion con el tag de la temporalidad y, en el reintento, su problema
+	inputs := llm.inputs["Pine Condition Author"]
+	if len(inputs) != 2 || !strings.Contains(inputs[0], "TVC:DXY") || !strings.Contains(inputs[0], `"candlestickTimeframe":"1-DAY"`) {
+		t.Errorf("entradas del Pine Author (condicion) = %v", inputs)
+	}
+	if len(inputs) == 2 && !strings.Contains(inputs[1], "placeholder") {
+		t.Errorf("el reintento no recibio el problema: %s", inputs[1])
+	}
+
+	if len(fake.conditionBodies) != 1 {
+		t.Fatalf("condiciones enviadas = %v", fake.conditionBodies)
+	}
+	body := fake.conditionBodies[0]
+	code, _ := body["code"].(string)
+	if body["isWebhookOnly"] != true || !strings.Contains(code, "{{ID_WEBHOOK}}") || body["callbackFunction"] != "" {
+		t.Errorf("body de la condicion = %v", body)
+	}
+	if _, has := body["webhook"]; has {
+		t.Error("la condicion se envio con la especificacion del Pine")
+	}
+}
+
+// TestRunnerWebhookConditionPineFails: si el Pine Author no logra el codigo la condicion no se crea y el problema vuelve
+// al designer, que la cambia por una de cronjob
+func TestRunnerWebhookConditionPineFails(t *testing.T) {
+	t.Parallel()
+
+	invalid := validPineCondition()
+	invalid.PineIndicator = "//@version=6"
+
+	fake := &fakeCtrd{conditions: []map[string]any{}}
+	llm := &scriptedLLM{inputs: map[string][]string{}, responses: map[string][]string{
+		"Condition Designer":    {designerWebhookJSON(), designerJSON()},
+		"Pine Condition Author": {pineConditionJSON(invalid), pineConditionJSON(invalid), pineConditionJSON(invalid)},
+		"Trigger Composer":      {composerJSON("BTC-1D-FEAR")},
+		"Pine Author":           {pineJSON("BTC-1D-FEAR")},
+	}}
+	runner, _ := newRunner(t, fake, llm)
+
+	testutil.RequireEmptyError(t, runner.Run(context.Background()))
+
+	if len(fake.finishes) != 1 || fake.finishes[0].TagStatus != cmm.AgentRunStatusSuccess.Tag {
+		t.Fatalf("cierre = %+v", fake.finishes)
+	}
+	if len(fake.conditionBodies) != 1 || fake.conditionBodies[0]["tag"] != "FNG-BELOW-25" {
+		t.Errorf("condiciones enviadas = %v, solo se esperaba la de cronjob", fake.conditionBodies)
+	}
+	designerInputs := llm.inputs["Condition Designer"]
+	if len(designerInputs) != 2 || !strings.Contains(designerInputs[1], "DXY-BELOW-SMA200") || !strings.Contains(designerInputs[1], "Pine Author no logro") {
+		t.Errorf("el designer no recibio el problema del Pine: %v", designerInputs)
 	}
 }
 

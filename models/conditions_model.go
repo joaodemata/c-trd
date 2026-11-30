@@ -5,6 +5,7 @@ import (
 	"c_trd/providers"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -33,6 +34,9 @@ type ConditionsModelType struct {
 	// Id que recibe el hook de condiciones. Solo se envia al frontend al dueño de la condicion o al super usuario
 	// (el listado lo limpia para el resto); omitzero lo omite cuando esta vacio
 	IDWebhook primitive.ObjectID `bson:"id_webhook" json:"idWebhook,omitzero" description:"Id que recibe el hook de condiciones"`
+	// Codigo de Pine (TradingView) que llama al hook de condiciones, solo en condiciones de webhook (null en las de
+	// cronjob). Lleva el id_webhook dentro, asi que el listado lo oculta igual que id_webhook; omitempty lo omite si es null
+	PineCode *string `bson:"pine_code" json:"pineCode,omitempty" description:"Codigo de pine que llama al hook de la condicion"`
 
 	// Cronjob: proxima evaluacion y frecuencia. Webhook: next_execution_at es cuando vence el status activo si el hook no
 	// lo vuelve a confirmar (last_executed_at + interval_seconds) y last_executed_at la ultima llamada del hook
@@ -173,7 +177,8 @@ func NewConditionModel(
 // NewWebhookConditionModel crea una condicion is_webhook_only: su status solo cambia por el hook de condiciones, sin
 // proveedor, API ni callback. Nace inactiva (o pendiente de aprobacion si la crea un agente) y sin vencimiento
 // (next_execution_at null) hasta la primera llamada del hook. intervalSeconds es cuanto dura el status activo sin que el
-// hook lo vuelva a confirmar. Metadata y parameters_callback se guardan como objeto vacio
+// hook lo vuelva a confirmar. Metadata y parameters_callback se guardan como objeto vacio. pineCode es opcional (nil
+// se guarda como null) y su placeholder {{ID_WEBHOOK}} se reemplaza por el id_webhook de la condicion
 func NewWebhookConditionModel(
 	// --- Condicion ---
 	tag, name, description string,
@@ -181,6 +186,8 @@ func NewWebhookConditionModel(
 	typeCondition ConditionTypeData,
 	// --- Vencimiento del status activo ---
 	intervalSeconds int,
+	// --- Codigo que llama al hook ---
+	pineCode *string,
 	// --- Usuario y visibilidad ---
 	owner RecordOwnerData, visibility RecordVisibilityData,
 ) (ConditionsModelType, *cmm.ErrorHandler) {
@@ -230,6 +237,11 @@ func NewWebhookConditionModel(
 
 	interval := intervalSeconds
 	condition.IntervalSeconds = &interval
+
+	if pineCode != nil {
+		code := strings.ReplaceAll(*pineCode, cmm.CodeWebhookPlaceholder, condition.IDWebhook.Hex())
+		condition.PineCode = &code
+	}
 
 	return condition, cmm.NewEmptyErrorHandler()
 }

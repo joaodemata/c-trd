@@ -14,8 +14,9 @@ import (
 // Devuelven la lista de problemas; vacia = valida. Se reenvian al agente para que corrija.
 // No reemplazan a los data validates de las rutas: son un filtro previo que no necesita MongoDB
 
-// ValidateDesignedConditions revisa la salida del Condition Designer contra FunctionRegistry
-func ValidateDesignedConditions(out ConditionDesignerOutput) []string {
+// ValidateDesignedConditions revisa la salida del Condition Designer contra FunctionRegistry. Las condiciones de
+// webhook no usan callback: se revisa su especificacion contra timeframes (id -> tag del catalogo TYPE_CANDLE_STICK)
+func ValidateDesignedConditions(out ConditionDesignerOutput, timeframes map[string]string) []string {
 	problems := []string{}
 	if len(out.Conditions) > MaxConditionsPerDesign {
 		problems = append(problems, fmt.Sprintf("conditions: %d condiciones, el maximo es %d", len(out.Conditions), MaxConditionsPerDesign))
@@ -36,12 +37,43 @@ func ValidateDesignedConditions(out ConditionDesignerOutput) []string {
 			problems = append(problems, fmt.Sprintf("%s: directionCheck %q invalido", prefix, c.DirectionCheck))
 		}
 
+		if c.IsWebhookOnly {
+			problems = append(problems, validateWebhookCondition(prefix, c, timeframes[c.Webhook.IdCandlestickTimeframe])...)
+			continue
+		}
+
 		def, exists := providers.FunctionRegistry[c.CallbackFunction]
 		if !exists {
 			problems = append(problems, fmt.Sprintf("%s: callback %q no existe", prefix, c.CallbackFunction))
 			continue
 		}
 		problems = append(problems, validateCallbackParameters(prefix, def.Parameters, c.ParametersCallback)...)
+	}
+	return problems
+}
+
+// validateWebhookCondition una condicion de webhook no tiene API ni callback y su Pine debe poder confirmar el status
+// activo antes de que venza: el hook llega una vez por vela cerrada, asi que intervalSeconds debe cubrir al menos 2 velas
+func validateWebhookCondition(prefix string, c DesignedCondition, timeframeTag string) []string {
+	problems := []string{}
+	if c.IdApi != "" || c.CallbackFunction != "" || len(c.Parameters) > 0 || len(c.ParametersCallback) > 0 {
+		problems = append(problems, fmt.Sprintf("%s: una condicion de webhook no lleva idApi, parameters, callbackFunction ni parametersCallback", prefix))
+	}
+	if c.Webhook.ChartSymbol == "" {
+		problems = append(problems, fmt.Sprintf("%s: falta webhook.chartSymbol", prefix))
+	}
+	if c.Webhook.Brief == "" {
+		problems = append(problems, fmt.Sprintf("%s: falta webhook.brief", prefix))
+	}
+	if !cmm.IsKnownTimeframeTag(timeframeTag) {
+		problems = append(problems, fmt.Sprintf("%s: webhook.idCandlestickTimeframe %q no es una temporalidad conocida", prefix, c.Webhook.IdCandlestickTimeframe))
+		return problems
+	}
+
+	twoBars := 2 * cmm.ParseTimeframeTag(timeframeTag)
+	interval := time.Duration(c.IntervalSeconds) * time.Second
+	if interval < twoBars {
+		problems = append(problems, fmt.Sprintf("%s: intervalSeconds=%d menor que 2 velas de %s (%d)", prefix, c.IntervalSeconds, timeframeTag, int(twoBars.Seconds())))
 	}
 	return problems
 }

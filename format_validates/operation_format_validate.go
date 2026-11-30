@@ -57,8 +57,8 @@ var UpdateTriggerFormatValidate = common.FormatValidateMiddleware[UpdateTriggerF
 // sobre una API: los valores de los parametros se envian como texto y se validan contra el tipo de dato de la API en el
 // data validate, y parametersCallback sigue las mismas reglas contra los parametros del callback. Con isWebhookOnly true
 // el status solo cambia por POST /hook/condition: solo se usan tag, name, description, idTypeCondition e intervalSeconds
-// (vencimiento del status activo sin heartbeat); idApi, parameters, callbackFunction y parametersCallback se ignoran.
-// El intervalo minimo es el del ticker (60s). La visibilidad se valida aparte con VisibilityFormatValidate
+// (vencimiento del status activo sin heartbeat) y code (Pine que llama al hook, opcional); idApi, parameters,
+// callbackFunction y parametersCallback se ignoran. Con isWebhookOnly false code se ignora. El intervalo minimo es el del ticker (60s). La visibilidad se valida aparte con VisibilityFormatValidate
 type CreateConditionFormat struct {
 	Tag                string            `json:"tag" validate:"required"`
 	Name               string            `json:"name" validate:"required"`
@@ -70,6 +70,8 @@ type CreateConditionFormat struct {
 	CallbackFunction   string            `json:"callbackFunction" validate:"required_if=IsWebhookOnly false"`
 	ParametersCallback map[string]string `json:"parametersCallback"`
 	IntervalSeconds    int               `json:"intervalSeconds" validate:"required,min=60"`
+	// Codigo de Pine (TradingView) que llama al hook de condiciones. Opcional, maximo 64 KB
+	Code *string `json:"code" validate:"omitempty,max=65536"`
 }
 
 var CreateConditionFormatValidate = common.FormatValidateMiddleware[CreateConditionFormat]

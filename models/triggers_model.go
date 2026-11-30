@@ -179,7 +179,7 @@ func NewTriggerModel(
 		trigger.IdReference = opts.IdReference
 		trigger.IdReferenceRoot = opts.IdReferenceRoot
 		if opts.PineCode != nil {
-			code := strings.ReplaceAll(*opts.PineCode, cmm.TriggerCodeWebhookPlaceholder, trigger.IDWebhook.Hex())
+			code := strings.ReplaceAll(*opts.PineCode, cmm.CodeWebhookPlaceholder, trigger.IDWebhook.Hex())
 			trigger.PineCode = &code
 		}
 		if opts.Status != nil {
