@@ -223,6 +223,10 @@ func TestCreateConditionFormatValidate(t *testing.T) {
 			delete(b, "callbackFunction")
 			delete(b, "parametersCallback")
 		}, wantNext: true},
+		{name: "webhook con codigo", edit: func(b map[string]any) { b["isWebhookOnly"] = true; b["code"] = "//@version=6" }, wantNext: true},
+		{name: "webhook con codigo de 64 KB", edit: func(b map[string]any) { b["isWebhookOnly"] = true; b["code"] = strings.Repeat("a", 65536) }, wantNext: true},
+		{name: "webhook con codigo mayor a 64 KB", edit: func(b map[string]any) { b["isWebhookOnly"] = true; b["code"] = strings.Repeat("a", 65537) }, wantTracking: "CC003"},
+		{name: "webhook con codigo que no es texto", edit: func(b map[string]any) { b["isWebhookOnly"] = true; b["code"] = map[string]any{"a": 1} }, wantTracking: "CC001"},
 		{name: "webhook sin intervalo", edit: func(b map[string]any) { b["isWebhookOnly"] = true; delete(b, "intervalSeconds") }, wantTracking: "CC003"},
 		{name: "webhook con intervalo menor al ticker", edit: func(b map[string]any) { b["isWebhookOnly"] = true; b["intervalSeconds"] = 59 }, wantTracking: "CC003"},
 		{name: "webhook sin tag", edit: func(b map[string]any) { b["isWebhookOnly"] = true; delete(b, "tag") }, wantTracking: "CC003"},
