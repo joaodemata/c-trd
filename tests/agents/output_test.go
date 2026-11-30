@@ -64,7 +64,7 @@ func TestDecodeAgentOutput(t *testing.T) {
 func TestLoadPromptIncludesSchema(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{agents.PromptConditionDesigner, agents.PromptTriggerComposer, agents.PromptPineAuthor} {
+	for _, name := range []string{agents.PromptConditionDesigner, agents.PromptTriggerComposer, agents.PromptPineAuthor, agents.PromptPineConditionAuthor} {
 		prompt, err := agents.LoadPrompt(name)
 		testutil.RequireEmptyError(t, err)
 		if !strings.Contains(prompt, "## JSON schema of your answer") || !strings.Contains(prompt, `"$schema"`) {
@@ -137,6 +137,55 @@ func TestValidatePineOutput(t *testing.T) {
 	}
 }
 
+func validPineCondition() agents.PineConditionOutput {
+	return agents.PineConditionOutput{
+		PineIndicator: `//@version=6
+indicator("DXY bajo SMA 200")
+status = below ? "STATUS-ACTIVE" : "STATUS-INACTIVE"
+alert("{\"idWebhook\":\"{{ID_WEBHOOK}}\",\"tagStatus\":\"" + status + "\"}", alert.freq_once_per_bar_close)`,
+		AlertSetup: "TVC:DXY 1D",
+		Changes:    []string{},
+	}
+}
+
+func TestValidatePineConditionOutput(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		edit func(out *agents.PineConditionOutput)
+		want []string
+	}{
+		{"valido", func(*agents.PineConditionOutput) {}, nil},
+		{"version vieja", func(o *agents.PineConditionOutput) { o.PineIndicator = strings.Replace(o.PineIndicator, "=6", "=5", 1) }, []string{"//@version=6"}},
+		{"strategy en vez de indicator", func(o *agents.PineConditionOutput) {
+			o.PineIndicator = strings.Replace(o.PineIndicator, "indicator(", "strategy(", 1)
+		}, []string{"falta indicator", "no lleva strategy"}},
+		{"sin alert", func(o *agents.PineConditionOutput) {
+			o.PineIndicator = strings.Replace(o.PineIndicator, "alert(", "plot(", 1)
+		}, []string{"alert"}},
+		{"sin placeholder", func(o *agents.PineConditionOutput) {
+			o.PineIndicator = strings.Replace(o.PineIndicator, "{{ID_WEBHOOK}}", "abc", 1)
+		}, []string{"placeholder"}},
+		{"sin tagStatus", func(o *agents.PineConditionOutput) {
+			o.PineIndicator = strings.Replace(o.PineIndicator, "tagStatus", "estado", 1)
+		}, []string{"tagStatus"}},
+		{"sin status inactivo", func(o *agents.PineConditionOutput) {
+			o.PineIndicator = strings.Replace(o.PineIndicator, `"STATUS-INACTIVE"`, `na`, 1)
+		}, []string{"STATUS-INACTIVE"}},
+		{"supera 64 KB", func(o *agents.PineConditionOutput) { o.PineIndicator += strings.Repeat("/", 65536) }, []string{"64 KB"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			out := validPineCondition()
+			tt.edit(&out)
+			requireProblems(t, agents.ValidatePineConditionOutput(out), tt.want)
+		})
+	}
+}
+
 func TestRetagPinePlots(t *testing.T) {
 	t.Parallel()
 
@@ -156,7 +205,7 @@ func TestRequestBodies(t *testing.T) {
 	t.Parallel()
 
 	condition := agents.DesignedCondition{Tag: "FNG-LOW", Rationale: "porque", DirectionCheck: agents.DirectionRiskFilter}
-	body := condition.RequestBody()
+	body := condition.RequestBody("//@version=6")
 	if _, has := body["rationale"]; has {
 		t.Error("el body de la condicion no debe llevar rationale")
 	}
@@ -165,6 +214,21 @@ func TestRequestBodies(t *testing.T) {
 	}
 	if body["parameters"] == nil || body["allowedUsers"] == nil {
 		t.Errorf("los mapas y listas vacios deben ir como {} y [], body = %v", body)
+	}
+	// Una condicion de cronjob no envia codigo ni la especificacion del Pine
+	if _, has := body["code"]; has || body["isWebhookOnly"] != false {
+		t.Errorf("body de la condicion de cronjob = %v", body)
+	}
+	if _, has := body["webhook"]; has {
+		t.Error("el body de la condicion no debe llevar webhook")
+	}
+
+	webhook := agents.DesignedCondition{Tag: "DXY-LOW", IsWebhookOnly: true, Webhook: agents.WebhookConditionSpec{ChartSymbol: "TVC:DXY"}}.RequestBody("//@version=6")
+	if webhook["code"] != "//@version=6" || webhook["isWebhookOnly"] != true {
+		t.Errorf("body de la condicion de webhook = %v", webhook)
+	}
+	if _, has := webhook["webhook"]; has {
+		t.Error("el body de la condicion de webhook no debe llevar webhook")
 	}
 
 	trigger := agents.ComposedTrigger{Tag: "BTC-1D"}.RequestBody("//@version=6")

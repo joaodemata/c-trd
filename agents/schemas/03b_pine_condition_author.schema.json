@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PineConditionOutput",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pineIndicator", "alertSetup", "changes"],
+  "properties": {
+    "pineIndicator": { "type": "string", "description": "Pine v6 indicator() that calls alert() with the condition hook JSON (tagStatus STATUS-ACTIVE every confirmed bar while true, STATUS-INACTIVE when it turns false)" },
+    "alertSetup": {
+      "type": "string",
+      "description": "Short instructions for creating the alert in TradingView (symbol, timeframe, frequency, webhook URL)"
+    },
+    "changes": { "type": "array", "items": { "type": "string" } }
+  }
+}

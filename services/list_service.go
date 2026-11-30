@@ -548,7 +548,7 @@ func GetCatalogsByTypeService(typeCatalog string) ([]models.CatalogsModelType, *
 // GetConditionsService lista paginadas las condiciones no borradas, las mas recientes primero. No retorna la peticion
 // (http_request) ni los campos internos del cronjob. La busqueda es literal (sin regex) sobre el nombre, la descripcion,
 // el proveedor y el callback. Con idStatuses solo se listan las condiciones con alguno de esos status; vacio no filtra.
-// El id_webhook solo se retorna al super usuario (isSuperUser) o en las condiciones cuyo dueño es idUser; para el resto
+// El id_webhook y el pine_code solo se retornan al super usuario (isSuperUser) o en las condiciones cuyo dueño es idUser; para el resto
 // la proyeccion lo omite en MongoDB y no sale de la base. Un usuario anonimo (idUser cero) nunca lo recibe.
 // Retorna: las condiciones de la pagina, el total de documentos encontrados (para paginación) y el error handler
 func GetConditionsService(Limit int, Page int, Search string, idStatuses []primitive.ObjectID, idUser primitive.ObjectID, isSuperUser bool) ([]models.ConditionsModelType, int64, *cmm.ErrorHandler) {
@@ -613,14 +613,20 @@ func GetConditionsService(Limit int, Page int, Search string, idStatuses []primi
 		"id_user":             1,
 	}
 
-	// id_webhook: el super usuario lo ve siempre; un usuario con sesion solo en sus condiciones ($$REMOVE omite el
-	// campo en las demas); un anonimo nunca (no se proyecta)
+	// id_webhook y pine_code (lleva el id_webhook dentro): el super usuario los ve siempre; un usuario con sesion solo
+	// en sus condiciones ($$REMOVE omite el campo en las demas); un anonimo nunca (no se proyectan)
 	if isSuperUser {
 		projection["id_webhook"] = 1
+		projection["pine_code"] = 1
 	} else if !idUser.IsZero() {
 		projection["id_webhook"] = bson.M{"$cond": bson.A{
 			bson.M{"$eq": bson.A{"$id_user", idUser}},
 			"$id_webhook",
+			"$$REMOVE",
+		}}
+		projection["pine_code"] = bson.M{"$cond": bson.A{
+			bson.M{"$eq": bson.A{"$id_user", idUser}},
+			"$pine_code",
 			"$$REMOVE",
 		}}
 	}

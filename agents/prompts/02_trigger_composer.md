@@ -17,7 +17,9 @@ with the JSON object only.
 - `thesis`: idAsset, tagAsset, asset, idAction, tagAction (BUY/SELL) and the free-text `thesis`
 - `designer`: Agent 1 output (`reusedConditions`, `createdConditions`, `technicalHints`)
 - `conditionsCreatedThisRun`: ids of the conditions Agent 1 created now (PENDING review, usable)
-- `conditions`: every condition in c-trd, including the new ones (same fields as Agent 1 sees)
+- `conditions`: every condition in c-trd, including the new ones (same fields as Agent 1 sees).
+  `isWebhookOnly: true` ones are regime checks computed on TradingView; their `intervalSeconds` is how
+  long the ACTIVE status lasts without a new confirmation, and they are usable like any other
 - `typeAction`, `typeCandleStick`, `typeVisibility`: catalog options (id, tag, name)
 - `previousAttempt` (optional): your last output and the problems found by Go or c-trd (e.g. tag
   already used, conditions that cannot be true together). Fix them

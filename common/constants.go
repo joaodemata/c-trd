@@ -93,8 +93,8 @@ const (
 	AgentThesesPerRun = 5
 	// Una tesis en PROCESSING por mas de este tiempo se considera abandonada (el runner fallo) y se vuelve a tomar
 	AgentThesisClaimTimeout = 12 * time.Hour
-	// Placeholder del codigo del trigger que se reemplaza por el id_webhook al guardarlo
-	TriggerCodeWebhookPlaceholder = "{{ID_WEBHOOK}}"
+	// Placeholder del codigo (pine_code) del trigger o de la condicion de webhook que se reemplaza por su id_webhook al guardarlo
+	CodeWebhookPlaceholder = "{{ID_WEBHOOK}}"
 )
 
 // Prefijos de los titulos de los plot que el pine del trigger expone para el backtest. El titulo completo es el

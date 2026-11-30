@@ -19,6 +19,8 @@ const (
 	PromptConditionDesigner = "01_condition_designer"
 	PromptTriggerComposer   = "02_trigger_composer"
 	PromptPineAuthor        = "03_pine_author"
+	// Pine Author en modo condicion: escribe el Pine de una condicion de webhook
+	PromptPineConditionAuthor = "03b_pine_condition_author"
 )
 
 // LoadPrompt retorna el system prompt de un agente con su JSON schema al final, para que sepa el formato exacto
@@ -86,7 +88,7 @@ func ValidatePineOutput(out PineAuthorOutput, triggerTag string) []string {
 		{strings.Contains(out.PineIndicator, "//@version=6"), "pineIndicator: falta //@version=6"},
 		{strings.Contains(out.PineIndicator, "indicator("), "pineIndicator: falta indicator(...)"},
 		{strings.Contains(out.PineIndicator, "alert("), "pineIndicator: falta alert(...)"},
-		{strings.Contains(out.PineIndicator, cmm.TriggerCodeWebhookPlaceholder), "pineIndicator: falta el placeholder " + cmm.TriggerCodeWebhookPlaceholder},
+		{strings.Contains(out.PineIndicator, cmm.CodeWebhookPlaceholder), "pineIndicator: falta el placeholder " + cmm.CodeWebhookPlaceholder},
 		{!strings.Contains(out.PineIndicator, "{{ID_CANCEL}}"), "pineIndicator: {{ID_CANCEL}} debe reemplazarse por un id de cancelReasons"},
 		{strings.Contains(out.PineIndicator, signalTitle), "pineIndicator: falta el plot " + signalTitle + " para el backtest"},
 		{strings.Contains(out.PineIndicator, stopLossTitle), "pineIndicator: falta el plot " + stopLossTitle + " para el backtest"},
@@ -96,6 +98,32 @@ func ValidatePineOutput(out PineAuthorOutput, triggerTag string) []string {
 		{strings.Contains(out.PineStrategy, "strategy("), "pineStrategy: falta strategy(...)"},
 		{len(out.PineIndicator) <= 65536, "pineIndicator: supera 64 KB"},
 		{out.RiskLogic.PlannedRR >= 2, fmt.Sprintf("riskLogic.plannedRR=%v menor que 2", out.RiskLogic.PlannedRR)},
+	}
+	for _, check := range checks {
+		if !check.ok {
+			problems = append(problems, check.problem)
+		}
+	}
+	return problems
+}
+
+// ValidatePineConditionOutput revisa lo minimo del contrato del Pine de una condicion de webhook: un indicator() que
+// llama al hook de condiciones con el placeholder del id_webhook y envia el status activo y el inactivo
+func ValidatePineConditionOutput(out PineConditionOutput) []string {
+	problems := []string{}
+	checks := []struct {
+		ok      bool
+		problem string
+	}{
+		{strings.Contains(out.PineIndicator, "//@version=6"), "pineIndicator: falta //@version=6"},
+		{strings.Contains(out.PineIndicator, "indicator("), "pineIndicator: falta indicator(...)"},
+		{!strings.Contains(out.PineIndicator, "strategy("), "pineIndicator: una condicion no lleva strategy(...)"},
+		{strings.Contains(out.PineIndicator, "alert("), "pineIndicator: falta alert(...)"},
+		{strings.Contains(out.PineIndicator, cmm.CodeWebhookPlaceholder), "pineIndicator: falta el placeholder " + cmm.CodeWebhookPlaceholder},
+		{strings.Contains(out.PineIndicator, "tagStatus"), "pineIndicator: el mensaje debe llevar tagStatus"},
+		{strings.Contains(out.PineIndicator, cmm.GenericStatusActive.Tag), "pineIndicator: falta el envio de " + cmm.GenericStatusActive.Tag},
+		{strings.Contains(out.PineIndicator, cmm.GenericStatusInactive.Tag), "pineIndicator: falta el envio de " + cmm.GenericStatusInactive.Tag},
+		{len(out.PineIndicator) <= 65536, "pineIndicator: supera 64 KB"},
 	}
 	for _, check := range checks {
 		if !check.ok {
@@ -119,13 +147,15 @@ func RetagPinePlots(code string, oldTag string, newTag string) string {
 	return retagged
 }
 
-// RequestBody body de POST /operation/create/condition: la condicion sin los campos de razonamiento
-func (c DesignedCondition) RequestBody() map[string]any {
-	return map[string]any{
+// RequestBody body de POST /operation/create/condition: la condicion sin los campos de razonamiento ni la
+// especificacion del Pine. code (Pine del modo condicion) solo se envia en las condiciones de webhook
+func (c DesignedCondition) RequestBody(code string) map[string]any {
+	body := map[string]any{
 		"tag":                c.Tag,
 		"name":               c.Name,
 		"description":        c.Description,
 		"idTypeCondition":    c.IdTypeCondition,
+		"isWebhookOnly":      c.IsWebhookOnly,
 		"idApi":              c.IdApi,
 		"parameters":         emptyIfNil(c.Parameters),
 		"callbackFunction":   c.CallbackFunction,
@@ -134,6 +164,10 @@ func (c DesignedCondition) RequestBody() map[string]any {
 		"idTypeVisibility":   c.IdTypeVisibility,
 		"allowedUsers":       nonNilStrings(c.AllowedUsers),
 	}
+	if c.IsWebhookOnly && code != "" {
+		body["code"] = code
+	}
+	return body
 }
 
 // RequestBody body de POST /operation/create/trigger con el codigo del Pine Author
