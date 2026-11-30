@@ -140,6 +140,7 @@ type conditionSummary struct {
 	Description        string         `json:"description"`
 	NameProvider       string         `json:"nameProvider"`
 	TagTypeCondition   string         `json:"tagTypeCondition"`
+	IsWebhookOnly      bool           `json:"isWebhookOnly"`
 	IdApi              string         `json:"idApi"`
 	CallbackFunction   string         `json:"callbackFunction"`
 	ParametersCallback map[string]any `json:"parametersCallback"`
@@ -152,7 +153,7 @@ func summarizeConditions(conditions []models.ConditionsModelType) []conditionSum
 	for _, c := range conditions {
 		summaries = append(summaries, conditionSummary{
 			IdCondition: c.ID.Hex(), Tag: c.Tag, Name: c.Name, Description: c.Description, NameProvider: c.NameProvider,
-			TagTypeCondition: c.TagTypeCondition, IdApi: c.IDApi.Hex(), CallbackFunction: c.CallbackFunction,
+			TagTypeCondition: c.TagTypeCondition, IsWebhookOnly: c.IsWebhookOnly, IdApi: c.IDApi.Hex(), CallbackFunction: c.CallbackFunction,
 			ParametersCallback: c.ParametersCallback, IntervalSeconds: c.IntervalSeconds, TagStatus: c.TagStatus,
 		})
 	}
@@ -195,6 +196,15 @@ func (a agentContext) catalogOptions(typeCatalog string) []catalogOption {
 		options = append(options, catalogOption{Id: catalog.ID.Hex(), Tag: catalog.Tag, Name: catalog.Name})
 	}
 	return options
+}
+
+// catalogTags id -> tag de un tipo de catalogo
+func (a agentContext) catalogTags(typeCatalog string) map[string]string {
+	tags := map[string]string{}
+	for _, catalog := range a.Catalogs[typeCatalog] {
+		tags[catalog.ID.Hex()] = catalog.Tag
+	}
+	return tags
 }
 
 func (a agentContext) catalogTag(typeCatalog string, id string) string {
@@ -312,22 +322,26 @@ type designerInput struct {
 	Callbacks          map[string][]providers.CallbackInfo `json:"callbacksByResponseFormat"`
 	TypeCondition      []catalogOption                     `json:"typeCondition"`
 	TypeVisibility     []catalogOption                     `json:"typeVisibility"`
+	TypeCandleStick    []catalogOption                     `json:"typeCandleStick"`
 	AlreadyCreated     map[string]string                   `json:"alreadyCreated"`
 	PreviousAttempt    *previousAttempt                    `json:"previousAttempt,omitempty"`
 }
 
 // runConditionDesigner crea las condiciones que faltan. Las que el backend acepta se guardan aunque otras fallen; en el
-// siguiente intento el agente las recibe en alreadyCreated y solo corrige las que fallaron
+// siguiente intento el agente las recibe en alreadyCreated y solo corrige las que fallaron. Antes de crear una condicion
+// de webhook el Pine Author (modo condicion) escribe su codigo; si no lo logra, el problema vuelve al designer
 func (r *Runner) runConditionDesigner(ctx context.Context, run *thesisRun, thesis thesisInput, data agentContext) (ConditionDesignerOutput, FinishRunRequest, bool, *cmm.ErrorHandler) {
 	var out ConditionDesignerOutput
-	created := map[string]string{} // tag -> id
+	created := map[string]string{}      // tag -> id
+	codes := map[string]conditionPine{} // tag -> Pine escrito para la condicion de webhook
+	timeframes := data.catalogTags(cmm.CatalogTypeCandleStick)
 	var previous *previousAttempt
 
 	for attempt := 1; attempt <= r.maxAttempts(); attempt++ {
 		input := designerInput{
 			Thesis: thesis, ExistingConditions: summarizeConditions(data.Conditions), Apis: data.Apis, Callbacks: data.Callbacks,
 			TypeCondition: data.catalogOptions(cmm.CatalogTypeCondition), TypeVisibility: data.catalogOptions(cmm.CatalogTypeVisibility),
-			AlreadyCreated: created, PreviousAttempt: previous,
+			TypeCandleStick: data.catalogOptions(cmm.CatalogTypeCandleStick), AlreadyCreated: created, PreviousAttempt: previous,
 		}
 
 		decoded, raw, problems, fatal := callAgent[ConditionDesignerOutput](ctx, r, PromptConditionDesigner, input)
@@ -341,10 +355,14 @@ func (r *Runner) runConditionDesigner(ctx context.Context, run *thesisRun, thesi
 			return out, r.finish(run, cmm.AgentRunStatusNeedsInput, "", "Condition Designer: "+strings.Join(out.Questions, " | ")), true, cmm.NewEmptyErrorHandler()
 		}
 		if len(problems) == 0 {
-			problems = ValidateDesignedConditions(out)
+			problems = ValidateDesignedConditions(out, timeframes)
 		}
 		if len(problems) == 0 {
-			problems = r.createConditions(ctx, run, out, created)
+			pineProblems, fatal := r.writeConditionPines(ctx, run, thesis, out, timeframes, created, codes)
+			if !fatal.IsEmtpy() {
+				return out, FinishRunRequest{}, true, fatal
+			}
+			problems = append(pineProblems, r.createConditions(ctx, run, out, created, codes)...)
 		}
 
 		r.recordStep(run, AgentConditionDesigner, raw, problems)
@@ -357,13 +375,19 @@ func (r *Runner) runConditionDesigner(ctx context.Context, run *thesisRun, thesi
 	return out, r.finish(run, cmm.AgentRunStatusFailed, "", fmt.Sprintf("Condition Designer sin salida valida tras %d intentos", r.maxAttempts())), true, cmm.NewEmptyErrorHandler()
 }
 
-func (r *Runner) createConditions(ctx context.Context, run *thesisRun, out ConditionDesignerOutput, created map[string]string) []string {
+// createConditions crea las condiciones que faltan. Una condicion de webhook sin codigo no se crea: writeConditionPines
+// ya reporto el problema
+func (r *Runner) createConditions(ctx context.Context, run *thesisRun, out ConditionDesignerOutput, created map[string]string, codes map[string]conditionPine) []string {
 	problems := []string{}
 	for i, condition := range out.Conditions {
 		if _, done := created[condition.Tag]; done {
 			continue
 		}
-		id, err := r.Client.CreateCondition(ctx, condition.RequestBody())
+		pine, written := codes[condition.Tag]
+		if condition.IsWebhookOnly && (!written || !pine.isFor(condition)) {
+			continue
+		}
+		id, err := r.Client.CreateCondition(ctx, condition.RequestBody(pine.code))
 		if !err.IsEmtpy() {
 			problems = append(problems, fmt.Sprintf("conditions[%d] (%s): c-trd rechazo la condicion: %s", i, condition.Tag, err.Message))
 			continue
@@ -372,6 +396,97 @@ func (r *Runner) createConditions(ctx context.Context, run *thesisRun, out Condi
 		run.idConditions = append(run.idConditions, id)
 	}
 	return problems
+}
+
+// conditionPine Pine escrito para una condicion de webhook y la especificacion con la que se escribio
+type conditionPine struct {
+	spec            WebhookConditionSpec
+	intervalSeconds int
+	code            string
+}
+
+// isFor indica si el codigo sigue sirviendo para la condicion (el designer no cambio lo que el Pine implementa)
+func (p conditionPine) isFor(condition DesignedCondition) bool {
+	return p.spec == condition.Webhook && p.intervalSeconds == condition.IntervalSeconds
+}
+
+type pineCondition struct {
+	Tag                  string `json:"tag"`
+	Name                 string `json:"name"`
+	Description          string `json:"description"`
+	DirectionCheck       string `json:"directionCheck"`
+	IntervalSeconds      int    `json:"intervalSeconds"`
+	ChartSymbol          string `json:"chartSymbol"`
+	CandlestickTimeframe string `json:"candlestickTimeframe"`
+	Brief                string `json:"brief"`
+}
+
+type pineConditionInput struct {
+	Thesis          thesisInput      `json:"thesis"`
+	Condition       pineCondition    `json:"condition"`
+	PreviousAttempt *previousAttempt `json:"previousAttempt,omitempty"`
+}
+
+// writeConditionPines escribe el Pine de cada condicion de webhook que falta crear. Si el designer repite la condicion
+// sin cambiar su especificacion se reutiliza el codigo. Retorna un problema por cada condicion sin codigo valido
+func (r *Runner) writeConditionPines(ctx context.Context, run *thesisRun, thesis thesisInput, out ConditionDesignerOutput, timeframes map[string]string, created map[string]string, codes map[string]conditionPine) ([]string, *cmm.ErrorHandler) {
+	problems := []string{}
+	for i, condition := range out.Conditions {
+		if !condition.IsWebhookOnly {
+			continue
+		}
+		if _, done := created[condition.Tag]; done {
+			continue
+		}
+		if pine, written := codes[condition.Tag]; written && pine.isFor(condition) {
+			continue
+		}
+
+		target := pineCondition{
+			Tag: condition.Tag, Name: condition.Name, Description: condition.Description, DirectionCheck: condition.DirectionCheck,
+			IntervalSeconds: condition.IntervalSeconds, ChartSymbol: condition.Webhook.ChartSymbol,
+			CandlestickTimeframe: timeframes[condition.Webhook.IdCandlestickTimeframe], Brief: condition.Webhook.Brief,
+		}
+		written, pineProblems, fatal := r.runPineConditionAuthor(ctx, run, thesis, target)
+		if !fatal.IsEmtpy() {
+			return problems, fatal
+		}
+		if len(pineProblems) > 0 {
+			problems = append(problems, fmt.Sprintf("conditions[%d] (%s): el Pine Author no logro escribir su codigo (%s); simplifica webhook.brief o usa otra condicion", i, condition.Tag, strings.Join(pineProblems, "; ")))
+			continue
+		}
+		codes[condition.Tag] = conditionPine{spec: condition.Webhook, intervalSeconds: condition.IntervalSeconds, code: written.PineIndicator}
+	}
+	return problems, cmm.NewEmptyErrorHandler()
+}
+
+// runPineConditionAuthor escribe el Pine de una condicion de webhook. Retorna los problemas del ultimo intento si no
+// logro un codigo valido
+func (r *Runner) runPineConditionAuthor(ctx context.Context, run *thesisRun, thesis thesisInput, condition pineCondition) (PineConditionOutput, []string, *cmm.ErrorHandler) {
+	var out PineConditionOutput
+	var previous *previousAttempt
+	problems := []string{}
+
+	for attempt := 1; attempt <= r.maxAttempts(); attempt++ {
+		input := pineConditionInput{Thesis: thesis, Condition: condition, PreviousAttempt: previous}
+
+		decoded, raw, decodeProblems, fatal := callAgent[PineConditionOutput](ctx, r, PromptPineConditionAuthor, input)
+		if !fatal.IsEmtpy() {
+			return out, problems, fatal
+		}
+		out = decoded
+		problems = decodeProblems
+		if len(problems) == 0 {
+			problems = ValidatePineConditionOutput(out)
+		}
+
+		r.recordStep(run, AgentPineAuthor, raw, problems)
+		if len(problems) == 0 {
+			return out, problems, cmm.NewEmptyErrorHandler()
+		}
+		previous = &previousAttempt{Output: raw, Problems: problems}
+	}
+	return out, problems, cmm.NewEmptyErrorHandler()
 }
 
 type composerInput struct {
