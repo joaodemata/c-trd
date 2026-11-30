@@ -778,8 +778,11 @@ func GetFinishedOpportunitiesService(now time.Time) ([]models.OpportunitiesModel
 // reemplazados (borrados logicamente al crear su nueva version). TagStatus filtra por tag_status si viene.
 // La busqueda es literal (sin regex) sobre el nombre, tag, descripcion, asset, accion y status; las fechas filtran
 // created_date. IdReferenceRoot (si no es cero) limita a las versiones de un trigger: la raiz y sus reemplazos.
+// El id_webhook nunca se retorna. El pine_code lleva el id_webhook dentro: solo se retorna al super usuario
+// (isSuperUser) o en los triggers cuyo dueño es idUser; para el resto no sale de la base. Un anonimo (idUser cero)
+// nunca lo recibe. Una proyeccion de find no puede mezclar exclusiones con $cond, por eso es un aggregate.
 // Retorna: los triggers de la pagina, el total de documentos encontrados (para paginación) y el error handler
-func GetTriggersService(Limit int, Page int, Search string, StartDate time.Time, EndDate time.Time, TagStatus string, ShowReferences bool, IdReferenceRoot primitive.ObjectID) ([]models.TriggersModelType, int64, *cmm.ErrorHandler) {
+func GetTriggersService(Limit int, Page int, Search string, StartDate time.Time, EndDate time.Time, TagStatus string, ShowReferences bool, IdReferenceRoot primitive.ObjectID, idUser primitive.ObjectID, isSuperUser bool) ([]models.TriggersModelType, int64, *cmm.ErrorHandler) {
 	result := make([]models.TriggersModelType, 0)
 
 	// Validaciones de seguridad para la paginación
@@ -842,20 +845,37 @@ func GetTriggersService(Limit int, Page int, Search string, StartDate time.Time,
 		return result, 0, cmm.NewEmptyErrorHandler()
 	}
 
-	opts := options.Find().
-		SetSkip(int64((Page - 1) * Limit)).
-		SetLimit(int64(Limit)).
-		SetSort(bson.M{"created_date": -1}).
-		SetProjection(bson.M{
-			"id_webhook":     0,
-			"logical_delete": 0,
-			"core_db":        0,
-			"core_version":   0,
-			"user_db":        0,
-			"schema_db":      0,
-		})
+	pipeline := mongo.Pipeline{
+		{{Key: "$match", Value: filter}},
+		{{Key: "$sort", Value: bson.D{{Key: "created_date", Value: -1}}}},
+		{{Key: "$skip", Value: int64((Page - 1) * Limit)}},
+		{{Key: "$limit", Value: int64(Limit)}},
+	}
 
-	cursor, err := models.TriggersModel.Find(ctx, filter, opts)
+	exclude := bson.M{
+		"id_webhook":     0,
+		"logical_delete": 0,
+		"core_db":        0,
+		"core_version":   0,
+		"user_db":        0,
+		"schema_db":      0,
+	}
+
+	// pine_code: el super usuario lo ve siempre; un usuario con sesion solo en sus triggers ($$REMOVE omite el campo
+	// en los demas); un anonimo nunca
+	if !isSuperUser && idUser.IsZero() {
+		exclude["pine_code"] = 0
+	}
+	if !isSuperUser && !idUser.IsZero() {
+		pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.M{"pine_code": bson.M{"$cond": bson.A{
+			bson.M{"$eq": bson.A{"$id_user", idUser}},
+			"$pine_code",
+			"$$REMOVE",
+		}}}}})
+	}
+	pipeline = append(pipeline, bson.D{{Key: "$project", Value: exclude}})
+
+	cursor, err := models.TriggersModel.Aggregate(ctx, pipeline)
 	if err != nil {
 		return result, 0, cmm.NewErrorHandler(err, "Error consultando los triggers", cmm.LevelDatabase, "SLISE030")
 	}

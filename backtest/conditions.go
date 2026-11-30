@@ -5,6 +5,7 @@ import (
 	"time"
 
 	cmm "c_trd/common"
+	"c_trd/cronjobs"
 	"c_trd/models"
 	"c_trd/providers"
 
@@ -12,8 +13,9 @@ import (
 )
 
 // Reconstruccion del estado de las condiciones en una fecha pasada usando solo lo que se sabia en esa fecha:
-//  1. La ultima evaluacion guardada por el cronjob con executed_at hasta esa fecha (se usa executed_at y no as_of
-//     porque es cuando el sistema conocio el dato). Si es mas vieja que maxEvaluationAge el estado es desconocido
+//  1. La ultima evaluacion guardada por el cronjob o por el hook de condiciones con executed_at hasta esa fecha (se usa
+//     executed_at y no as_of porque es cuando el sistema conocio el dato). Si es mas vieja que maxEvaluationAge
+//     (EvaluationMaxAge) el estado es desconocido
 //  2. Si no hay evaluacion util, la historia actual del proveedor vista hasta esa fecha (CURRENT_DATA)
 //  3. Si no, desconocido (UNKNOWN), que cuenta como no cumplida
 
@@ -49,6 +51,17 @@ func NewConditionTimeline(idCondition primitive.ObjectID, evaluations []models.C
 	sort.SliceStable(evaluated, func(i, j int) bool { return evaluated[i].ExecutedAt.Before(evaluated[j].ExecutedAt) })
 
 	return ConditionTimeline{IDCondition: idCondition, evaluations: evaluated, maxEvaluationAge: maxEvaluationAge, currentData: currentData}
+}
+
+// EvaluationMaxAge cuanto sirve la ultima evaluacion guardada de la condicion. Cronjob: BacktestEvaluationMaxAgeIntervals
+// intervalos, el cron puede atrasarse. Webhook (is_webhook_only): un intervalo, igual que en vivo, donde el status
+// activo vence si el hook no lo confirma antes de interval_seconds; despues el estado es desconocido (no cumplida)
+func EvaluationMaxAge(condition models.ConditionsModelType) time.Duration {
+	interval := cronjobs.ConditionInterval(condition)
+	if condition.IsWebhookOnly {
+		return interval
+	}
+	return interval * cmm.BacktestEvaluationMaxAgeIntervals
 }
 
 // NewCurrentDataFunc decide la condicion con la serie ya traida del proveedor y los parametros de la condicion

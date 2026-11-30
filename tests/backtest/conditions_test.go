@@ -118,3 +118,37 @@ func TestNewConditionCheck(t *testing.T) {
 		t.Error("una condicion no cumplida no debe dar allMet")
 	}
 }
+
+// TestEvaluationMaxAge una condicion de cronjob tolera BacktestEvaluationMaxAgeIntervals intervalos; una de webhook solo
+// uno, igual que el vencimiento del status activo en vivo
+func TestEvaluationMaxAge(t *testing.T) {
+	t.Parallel()
+
+	interval := 86400
+	cron := models.ConditionsModelType{IntervalSeconds: &interval}
+	webhook := models.ConditionsModelType{IntervalSeconds: &interval, IsWebhookOnly: true}
+
+	if got, want := backtest.EvaluationMaxAge(cron), 24*time.Hour*cmm.BacktestEvaluationMaxAgeIntervals; got != want {
+		t.Errorf("cronjob = %s, se esperaba %s", got, want)
+	}
+	if got := backtest.EvaluationMaxAge(webhook); got != 24*time.Hour {
+		t.Errorf("webhook = %s, se esperaba 24h", got)
+	}
+}
+
+// TestStateAtWebhookExpires el ultimo STATUS-ACTIVE del hook (value 1) cuenta hasta interval_seconds; despues el
+// estado es desconocido, como la condicion vencida en vivo
+func TestStateAtWebhookExpires(t *testing.T) {
+	t.Parallel()
+
+	interval := 7200 // 2 horas
+	condition := models.ConditionsModelType{ID: primitive.NewObjectID(), IntervalSeconds: &interval, IsWebhookOnly: true}
+	timeline := backtest.NewConditionTimeline(condition.ID, []models.ConditionEvaluationsModelType{evaluation(0, true, true, 1)}, backtest.EvaluationMaxAge(condition), nil)
+
+	if state := backtest.StateAt(timeline, simulationStart.Add(2*time.Hour)); !state.Accepted || state.Source != cmm.BacktestStateSourceEvaluation {
+		t.Errorf("al vencer = %+v, se esperaba activa por evaluacion", state)
+	}
+	if state := backtest.StateAt(timeline, simulationStart.Add(3*time.Hour)); state.Accepted || state.Source != cmm.BacktestStateSourceUnknown {
+		t.Errorf("despues de vencer = %+v, se esperaba desconocida", state)
+	}
+}

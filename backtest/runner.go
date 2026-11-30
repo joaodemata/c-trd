@@ -9,7 +9,6 @@ import (
 	"time"
 
 	cmm "c_trd/common"
-	"c_trd/cronjobs"
 	"c_trd/models"
 	"c_trd/providers"
 	"c_trd/services"
@@ -228,8 +227,7 @@ func buildConditionTimeline(source string, condition models.ConditionsModelType,
 		}
 	}
 
-	maxEvaluationAge := cronjobs.ConditionInterval(condition) * cmm.BacktestEvaluationMaxAgeIntervals
-	timeline := NewConditionTimeline(condition.ID, evaluations, maxEvaluationAge, currentData)
+	timeline := NewConditionTimeline(condition.ID, evaluations, EvaluationMaxAge(condition), currentData)
 	return timeline, runCondition, cmm.NewEmptyErrorHandler()
 }
 

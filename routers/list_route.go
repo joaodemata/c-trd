@@ -25,7 +25,7 @@ func listRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Get("/list/catalogs", c.ListCatalogsController(), generalRateLimit, fv.ListCatalogsFormatValidate)
 	// Sesion opcional: sin sesion o sin privilegio solo las condiciones activas o inactivas; tagStatus solo el super usuario
 	api.Get("/list/conditions", c.ListConditionsController(), generalRateLimit, cmm.OptionalAuthenticateRequestMiddleware, dv.OptionalAuthDataValidate, cmm.PaginationFormatValidate, fv.ListConditionsFormatValidate, dv.ListConditionsDataValidate)
-	api.Get("/list/triggers", c.ListTriggersController(), generalRateLimit, cmm.PaginationFormatValidate, fv.ListTriggersFormatValidate, dv.ListTriggersDataValidate)
+	api.Get("/list/triggers", c.ListTriggersController(), generalRateLimit, cmm.OptionalAuthenticateRequestMiddleware, dv.OptionalAuthDataValidate, cmm.PaginationFormatValidate, fv.ListTriggersFormatValidate, dv.ListTriggersDataValidate)
 	// Agentes: cola de tesis (FIFO) y corridas para que el super usuario las revise
 	api.Get("/list/agent_theses", c.ListAgentThesesController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentThesesFormatValidate)
 	api.Get("/list/agent_runs", c.ListAgentRunsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentRunsFormatValidate)

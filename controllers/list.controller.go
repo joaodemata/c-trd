@@ -196,7 +196,8 @@ func ListConditionsController() http.HandlerFunc {
 }
 
 // ListTriggersController lista paginados los triggers con su asset, accion, condiciones y temporalidad. Los inactivos
-// y reemplazados solo se listan con showReferences
+// y reemplazados solo se listan con showReferences. La sesion es opcional: el pine_code solo se envia al dueño del
+// trigger o al super usuario
 func ListTriggersController() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		res := cmm.NewResponseHandler(w)
@@ -223,7 +224,22 @@ func ListTriggersController() http.HandlerFunc {
 			}
 		}
 
-		triggers, total, err := services.GetTriggersService(payload.Limit, payload.Page, payload.Search, payload.StartDate, payload.EndDate, filters.TagStatus, filters.ShowReferences, idReferenceRoot)
+		// nil si el usuario no inicio sesion
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE029", nil, err)
+			return
+		}
+
+		// El pine_code lleva el id del webhook: solo lo ve el dueño del trigger o el super usuario
+		var idUser primitive.ObjectID
+		isSuperUser := false
+		if authSession != nil {
+			idUser = authSession.IDUser
+			isSuperUser = authSession.TagTypePrivilege == cmm.UserPrivilegeSuperUser.Tag
+		}
+
+		triggers, total, err := services.GetTriggersService(payload.Limit, payload.Page, payload.Search, payload.StartDate, payload.EndDate, filters.TagStatus, filters.ShowReferences, idReferenceRoot, idUser, isSuperUser)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
 			return
