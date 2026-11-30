@@ -24,15 +24,16 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["tag", "name", "description", "idTypeCondition", "idApi", "parameters",
+        "required": ["tag", "name", "description", "idTypeCondition", "isWebhookOnly", "idApi", "parameters",
                      "callbackFunction", "parametersCallback", "intervalSeconds",
-                     "idTypeVisibility", "allowedUsers", "rationale", "directionCheck"],
+                     "idTypeVisibility", "allowedUsers", "rationale", "directionCheck", "webhook"],
         "properties": {
           "tag": { "type": "string", "pattern": "^[A-Z0-9-]{3,60}$" },
           "name": { "type": "string", "maxLength": 80 },
           "description": { "type": "string", "maxLength": 300 },
           "idTypeCondition": { "type": "string", "pattern": "^[a-f0-9]{24}$" },
-          "idApi": { "type": "string", "pattern": "^[a-f0-9]{24}$" },
+          "isWebhookOnly": { "type": "boolean" },
+          "idApi": { "type": "string", "pattern": "^([a-f0-9]{24})?$", "description": "empty for webhook conditions" },
           "parameters": { "type": "object", "additionalProperties": { "type": "string" } },
           "callbackFunction": { "type": "string" },
           "parametersCallback": { "type": "object", "additionalProperties": { "type": "string" } },
@@ -40,7 +41,18 @@
           "idTypeVisibility": { "type": "string", "pattern": "^[a-f0-9]{24}$" },
           "allowedUsers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-f0-9]{24}$" } },
           "rationale": { "type": "string" },
-          "directionCheck": { "type": "string", "enum": ["SUPPORTS_ACTION", "RISK_FILTER"] }
+          "directionCheck": { "type": "string", "enum": ["SUPPORTS_ACTION", "RISK_FILTER"] },
+          "webhook": {
+            "type": "object",
+            "description": "Only for isWebhookOnly true: what the Pine evaluates. Empty strings for cron conditions",
+            "additionalProperties": false,
+            "required": ["chartSymbol", "idCandlestickTimeframe", "brief"],
+            "properties": {
+              "chartSymbol": { "type": "string", "description": "TradingView symbol, e.g. TVC:DXY" },
+              "idCandlestickTimeframe": { "type": "string", "pattern": "^([a-f0-9]{24})?$" },
+              "brief": { "type": "string", "maxLength": 500 }
+            }
+          }
         }
       }
     },

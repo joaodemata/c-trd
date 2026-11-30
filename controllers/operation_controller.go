@@ -287,6 +287,7 @@ func CreateConditionController() http.HandlerFunc {
 				payload.Tag, payload.Name, payload.Description,
 				conditionType,
 				payload.IntervalSeconds,
+				payload.Code,
 				authSession.RecordOwnerData, *visibility,
 			)
 			if !err.IsEmtpy() {

@@ -35,6 +35,23 @@ func designed(callback string, params map[string]string) agents.DesignedConditio
 	}
 }
 
+// Temporalidades del catalogo TYPE_CANDLE_STICK que reciben las condiciones de webhook (id -> tag)
+const (
+	gateIDDay  = "6ae86ce7b01de16516690101"
+	gateIDWeek = "6ae86ce7b01de16516690102"
+	gateIDBad  = "6ae86ce7b01de16516690103"
+)
+
+var gateTimeframes = map[string]string{gateIDDay: "1-DAY", gateIDWeek: "1-WEEK", gateIDBad: "SIN-DURACION"}
+
+// webhookDesigned condicion de webhook valida en 1D (2 velas = 172800 s)
+func webhookDesigned() agents.DesignedCondition {
+	return agents.DesignedCondition{
+		Tag: "DXY-BELOW-SMA200", IsWebhookOnly: true, IntervalSeconds: 172800, DirectionCheck: agents.DirectionRiskFilter,
+		Webhook: agents.WebhookConditionSpec{ChartSymbol: "TVC:DXY", IdCandlestickTimeframe: gateIDDay, Brief: "close < SMA(200)"},
+	}
+}
+
 func TestValidateDesignedConditions(t *testing.T) {
 	t.Parallel()
 
@@ -55,12 +72,51 @@ func TestValidateDesignedConditions(t *testing.T) {
 			return c
 		}()}, []string{"intervalSeconds=60"}},
 		{"tag repetido", []agents.DesignedCondition{designed("FearAndGreedFear", nil), designed("FearAndGreedFear", nil)}, []string{"repetido"}},
+		{"webhook valida", []agents.DesignedCondition{webhookDesigned()}, nil},
+		{"webhook semanal con 2 velas", []agents.DesignedCondition{func() agents.DesignedCondition {
+			c := webhookDesigned()
+			c.Webhook.IdCandlestickTimeframe = gateIDWeek
+			c.IntervalSeconds = 1209600
+			return c
+		}()}, nil},
+		{"webhook con intervalo menor a 2 velas", []agents.DesignedCondition{func() agents.DesignedCondition {
+			c := webhookDesigned()
+			c.IntervalSeconds = 86400
+			return c
+		}()}, []string{"menor que 2 velas de 1-DAY"}},
+		{"webhook con callback", []agents.DesignedCondition{func() agents.DesignedCondition {
+			c := webhookDesigned()
+			c.CallbackFunction = "FearAndGreedBelow"
+			c.ParametersCallback = map[string]string{"threshold": "25"}
+			return c
+		}()}, []string{"no lleva idApi"}},
+		{"webhook sin simbolo ni regla", []agents.DesignedCondition{func() agents.DesignedCondition {
+			c := webhookDesigned()
+			c.Webhook.ChartSymbol = ""
+			c.Webhook.Brief = ""
+			return c
+		}()}, []string{"webhook.chartSymbol", "webhook.brief"}},
+		{"webhook con temporalidad desconocida", []agents.DesignedCondition{func() agents.DesignedCondition {
+			c := webhookDesigned()
+			c.Webhook.IdCandlestickTimeframe = gateIDBad
+			return c
+		}()}, []string{"no es una temporalidad conocida"}},
+		{"webhook sin temporalidad", []agents.DesignedCondition{func() agents.DesignedCondition {
+			c := webhookDesigned()
+			c.Webhook.IdCandlestickTimeframe = ""
+			return c
+		}()}, []string{"no es una temporalidad conocida"}},
+		{"webhook con intervalo menor al de los agentes", []agents.DesignedCondition{func() agents.DesignedCondition {
+			c := webhookDesigned()
+			c.IntervalSeconds = 600
+			return c
+		}()}, []string{"intervalSeconds=600 menor que 900", "menor que 2 velas"}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			problems := agents.ValidateDesignedConditions(agents.ConditionDesignerOutput{Status: "OK", Conditions: tc.conditions})
+			problems := agents.ValidateDesignedConditions(agents.ConditionDesignerOutput{Status: "OK", Conditions: tc.conditions}, gateTimeframes)
 			requireProblems(t, problems, tc.want)
 		})
 	}

@@ -150,7 +150,7 @@ func TestNewConditionModel_WebhookID(t *testing.T) {
 func TestNewWebhookConditionModel(t *testing.T) {
 	t.Parallel()
 
-	condition, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI sobrevendido en TradingView", typeCondition, 14400, testOwner, testVisibility)
+	condition, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI sobrevendido en TradingView", typeCondition, 14400, nil, testOwner, testVisibility)
 	testutil.RequireEmptyError(t, err)
 
 	if !condition.IsWebhookOnly || condition.IDWebhook.IsZero() || condition.IDWebhook == condition.ID {
@@ -175,19 +175,48 @@ func TestNewWebhookConditionModel(t *testing.T) {
 	if condition.Metadata == nil || condition.ParametersCallback == nil {
 		t.Error("metadata y parameters_callback deben ser objetos vacios")
 	}
+	if condition.PineCode != nil {
+		t.Errorf("pine_code = %q, sin codigo se esperaba null", *condition.PineCode)
+	}
+}
+
+// TestNewWebhookConditionModel_PineCode el placeholder {{ID_WEBHOOK}} del codigo se reemplaza por el id_webhook de la condicion
+func TestNewWebhookConditionModel_PineCode(t *testing.T) {
+	t.Parallel()
+
+	code := `alert('{"idWebhook":"` + cmm.CodeWebhookPlaceholder + `"}', alert.freq_once_per_bar_close)`
+	condition, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI", typeCondition, 14400, &code, testOwner, testVisibility)
+	testutil.RequireEmptyError(t, err)
+
+	want := `alert('{"idWebhook":"` + condition.IDWebhook.Hex() + `"}', alert.freq_once_per_bar_close)`
+	if condition.PineCode == nil || *condition.PineCode != want {
+		t.Errorf("pine_code = %v, se esperaba %q", condition.PineCode, want)
+	}
+}
+
+// TestNewConditionModel_NoPineCode una condicion de cronjob no tiene codigo
+func TestNewConditionModel_NoPineCode(t *testing.T) {
+	t.Parallel()
+
+	condition, err := newTestCondition(3600, nil)
+	testutil.RequireEmptyError(t, err)
+
+	if condition.PineCode != nil {
+		t.Errorf("pine_code = %q, una condicion de cronjob no tiene codigo", *condition.PineCode)
+	}
 }
 
 func TestNewWebhookConditionModel_MinInterval(t *testing.T) {
 	t.Parallel()
 
-	_, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI", typeCondition, cmm.ConditionMinIntervalSeconds-1, testOwner, testVisibility)
+	_, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI", typeCondition, cmm.ConditionMinIntervalSeconds-1, nil, testOwner, testVisibility)
 	testutil.RequireTrackingCode(t, err, "MCONE002")
 }
 
 func TestNewWebhookConditionModel_AgentPendingForApprove(t *testing.T) {
 	t.Parallel()
 
-	condition, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI", typeCondition, 3600, agentOwner, testVisibility)
+	condition, err := models.NewWebhookConditionModel("RSI-BTC-4H", "RSI BTC 4H", "RSI", typeCondition, 3600, nil, agentOwner, testVisibility)
 	testutil.RequireEmptyError(t, err)
 
 	if condition.TagStatus != cmm.GenericStatusPendingForApprove.Tag {

@@ -4,7 +4,8 @@ package agents
 // Todo en camelCase: las salidas de los agentes 1 y 2 se envian tal cual a las rutas de creacion de c-trd
 //
 // Flujo:
-//  1. Condition Designer: crea las condiciones que faltan (POST /operation/create/condition)
+//  1. Condition Designer: crea las condiciones que faltan (POST /operation/create/condition). Las de webhook llevan
+//     el Pine que escribe el Pine Author en modo condicion (03b_pine_condition_author)
 //  2. Trigger Composer: arma el trigger con TODAS las condiciones existentes (POST /operation/create/trigger)
 //  3. Pine Author: escribe el pine del trigger y su gemelo strategy() para el backtest
 //  4. Financial Judge: aprueba, rechaza o pide cambios con las metricas calculadas en Go
@@ -49,12 +50,14 @@ type ReusedCondition struct {
 }
 
 // DesignedCondition body de POST /operation/create/condition (CreateConditionFormat + VisibilityFormat)
-// mas los campos de razonamiento (rationale, directionCheck) que no se envian
+// mas los campos de razonamiento (rationale, directionCheck) y la especificacion del Pine (webhook) que no se envian.
+// Con isWebhookOnly true idApi, parameters, callbackFunction y parametersCallback van vacios
 type DesignedCondition struct {
 	Tag                string            `json:"tag"`
 	Name               string            `json:"name"`
 	Description        string            `json:"description"`
 	IdTypeCondition    string            `json:"idTypeCondition"`
+	IsWebhookOnly      bool              `json:"isWebhookOnly"`
 	IdApi              string            `json:"idApi"`
 	Parameters         map[string]string `json:"parameters"`
 	CallbackFunction   string            `json:"callbackFunction"`
@@ -64,6 +67,15 @@ type DesignedCondition struct {
 	AllowedUsers       []string          `json:"allowedUsers"`
 	Rationale          string            `json:"rationale"`
 	DirectionCheck     string            `json:"directionCheck"` // SUPPORTS_ACTION | RISK_FILTER
+	// Solo condiciones de webhook: lo que debe implementar el Pine; campos vacios en las de cronjob
+	Webhook WebhookConditionSpec `json:"webhook"`
+}
+
+// WebhookConditionSpec lo que el Pine de una condicion de webhook evalua y en que grafico corre la alerta
+type WebhookConditionSpec struct {
+	ChartSymbol            string `json:"chartSymbol"`            // simbolo de TradingView (ej: TVC:DXY)
+	IdCandlestickTimeframe string `json:"idCandlestickTimeframe"` // catalogo TYPE_CANDLE_STICK
+	Brief                  string `json:"brief"`                  // regla que hace la condicion verdadera
 }
 
 type MissingCallback struct {
@@ -124,6 +136,14 @@ type PineAuthorOutput struct {
 	RiskLogic     RiskLogic `json:"riskLogic"`
 	AlertSetup    string    `json:"alertSetup"`
 	Changes       []string  `json:"changes"`
+}
+
+// PineConditionOutput salida del Pine Author en modo condicion: el indicador se envia como "code" al crear la
+// condicion de webhook (conditions.pine_code)
+type PineConditionOutput struct {
+	PineIndicator string   `json:"pineIndicator"`
+	AlertSetup    string   `json:"alertSetup"`
+	Changes       []string `json:"changes"`
 }
 
 type RiskLogic struct {
