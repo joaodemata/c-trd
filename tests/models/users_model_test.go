@@ -52,8 +52,8 @@ func TestNewUserModel_Defaults(t *testing.T) {
 	if user.AvailableApis == nil || len(user.AvailableApis) != 0 {
 		t.Errorf("availableApis = %v, se esperaba []", user.AvailableApis)
 	}
-	if user.Config == nil || len(user.Config) != 0 {
-		t.Errorf("config = %v, se esperaba {}", user.Config)
+	if user.Config.TelegramChatID != nil {
+		t.Errorf("config.telegramChatId = %v, se esperaba null", *user.Config.TelegramChatID)
 	}
 	if user.LockedUntil != nil || user.LastLoginAt != nil || user.FailedLoginAttempts != 0 {
 		t.Error("el usuario no debe nacer bloqueado ni con logins")

@@ -1882,3 +1882,88 @@ func GetExpiredWebhookConditionsService(now time.Time) ([]models.ConditionsModel
 
 	return result, cmm.NewEmptyErrorHandler()
 }
+
+// GetApisByIDsService busca las APIs no borradas de ids. Las que no existen no vienen en el resultado
+func GetApisByIDsService(ids []primitive.ObjectID) ([]models.ApisModelType, *cmm.ErrorHandler) {
+	result := []models.ApisModelType{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"_id": bson.M{"$in": ids}, "logical_delete": false}
+
+	cursor, err := models.ApisModel.Find(ctx, filter)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE078")
+	}
+	defer cursor.Close(ctx)
+
+	err = cursor.All(ctx, &result)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE079")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetNotificationsService lista paginadas las notificaciones no borradas, las mas recientes primero. La busqueda aplica
+// sobre el mensaje y startDate y endDate filtran por la fecha de creacion. Los filtros vacios (idUser o idStatus en
+// cero, tagTypeNotification vacio) no se aplican. El destino y la llave de deduplicacion no se envian (json:"-")
+func GetNotificationsService(Limit int, Page int, Search string, StartDate time.Time, EndDate time.Time, IdUser primitive.ObjectID, TagTypeNotification string, IdStatus primitive.ObjectID) ([]models.NotificationsModelType, int64, *cmm.ErrorHandler) {
+	result := make([]models.NotificationsModelType, 0)
+	if Limit <= 0 {
+		Limit = 10
+	}
+	if Page <= 0 {
+		Page = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"logical_delete": false}
+	if !IdUser.IsZero() {
+		filter["id_user"] = IdUser
+	}
+	if TagTypeNotification != "" {
+		filter["tag_type_notification"] = TagTypeNotification
+	}
+	if !IdStatus.IsZero() {
+		filter["id_status"] = IdStatus
+	}
+	if !StartDate.IsZero() && !EndDate.IsZero() {
+		filter["created_date"] = bson.M{"$gte": StartDate, "$lte": EndDate}
+	} else if !StartDate.IsZero() {
+		filter["created_date"] = bson.M{"$gte": StartDate}
+	} else if !EndDate.IsZero() {
+		filter["created_date"] = bson.M{"$lte": EndDate}
+	}
+	if Search != "" {
+		filter["message"] = primitive.Regex{Pattern: regexp.QuoteMeta(Search), Options: "i"}
+	}
+
+	totalDocs, err := models.NotificationsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error contando las notificaciones", cmm.LevelDatabase, "SLISE080")
+	}
+	if totalDocs == 0 {
+		return result, 0, cmm.NewEmptyErrorHandler()
+	}
+
+	opts := options.Find().
+		SetSkip(int64((Page - 1) * Limit)).
+		SetLimit(int64(Limit)).
+		SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}})
+
+	cursor, err := models.NotificationsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error consultando las notificaciones", cmm.LevelDatabase, "SLISE081")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error decodificando las notificaciones", cmm.LevelDatabase, "SLISE082")
+	}
+
+	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}

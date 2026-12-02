@@ -264,6 +264,28 @@ func UpdateUserPasswordService(idUser primitive.ObjectID, passwordHash string, n
 	return cmm.NewEmptyErrorHandler()
 }
 
+// UpdateUserService reemplaza los datos del perfil del usuario y, si access no es nil, tambien los de acceso
+// (models.NewUserUpdateSet). Las sesiones se cierran aparte con DeleteUserSessionsService
+func UpdateUserService(idUser primitive.ObjectID, profile models.UserProfileData, access *models.UserAccessData, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"_id": idUser, "logical_delete": false}
+	update := bson.M{"$set": models.NewUserUpdateSet(profile, access, now)}
+
+	_, err := models.UsersModel.UpdateOne(ctx, filter, update)
+	if err != nil {
+		// Los indices unicos (username y email) rechazan la actualizacion si dos peticiones compiten
+		if mongo.IsDuplicateKeyError(err) {
+			return cmm.NewErrorHandler(err, "Ya existe un usuario con el username o email enviado.", cmm.LevelError, "SAUTE021")
+		}
+
+		return cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SAUTE022")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
 // ---------------------------------------------------------------------------
 // Base de datos: sesiones
 // ---------------------------------------------------------------------------
