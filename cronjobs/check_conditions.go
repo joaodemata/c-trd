@@ -2,6 +2,7 @@ package cronjobs
 
 import (
 	"c_trd/models"
+	"c_trd/notifications"
 	"c_trd/providers"
 	"c_trd/services"
 	"context"
@@ -183,7 +184,57 @@ func activateCompletedOpportunities() int64 {
 		return 0
 	}
 
+	if activated > 0 {
+		ids := make([]primitive.ObjectID, len(activations))
+		for i, activation := range activations {
+			ids[i] = activation.IDOpportunity
+		}
+
+		// En una go rutina, asi el ciclo de condiciones no espera a la base de datos para notificar
+		go notifyActivatedOpportunities(ids)
+	}
+
 	return activated
+}
+
+// notifyActivatedOpportunities crea la notificacion de oportunidad activa para el dueño de las oportunidades de ids
+// que ya estan activas (el filtro de activacion pudo descartar alguna). Si falla solo se registra en el log; la
+// dedup_key evita notificar dos veces la misma activacion
+func notifyActivatedOpportunities(ids []primitive.ObjectID) {
+	opportunities, err := services.GetOpportunitiesByStatusService(ids, cmm.OpportunityStatusActive.Tag)
+	if !err.IsEmtpy() {
+		log.Printf("No se notificaron las oportunidades activadas: %v", err)
+		return
+	}
+
+	ownerIDs := make([]primitive.ObjectID, len(opportunities))
+	for i, opportunity := range opportunities {
+		ownerIDs[i] = opportunity.IDUser
+	}
+
+	recipients, err := services.GetNotificationRecipientsService(ownerIDs)
+	if !err.IsEmtpy() {
+		log.Printf("No se notificaron las oportunidades activadas: %v", err)
+		return
+	}
+
+	for _, opportunity := range opportunities {
+		owner, isRecipient := recipients[opportunity.IDUser]
+		if !isRecipient {
+			log.Printf("No se notifico la oportunidad %s: el dueño no existe o esta inactivo", opportunity.ID.Hex())
+			continue
+		}
+
+		notification, err := notifications.NewOpportunityNotification(opportunity, owner)
+		if !err.IsEmtpy() {
+			log.Printf("No se notifico la oportunidad %s: %v", opportunity.ID.Hex(), err)
+			continue
+		}
+
+		if err := services.CreateNotificationService(notification); !err.IsEmtpy() {
+			log.Printf("No se notifico la oportunidad %s: %v", opportunity.ID.Hex(), err)
+		}
+	}
 }
 
 // assetMarketPrice retorna el precio de mercado del asset o nil si no se pudo obtener
