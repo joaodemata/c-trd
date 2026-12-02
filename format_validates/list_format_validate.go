@@ -120,3 +120,14 @@ type ListUsersFormat struct {
 
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
 var ListUsersFormatValidate = common.FormatValidateMiddlewareWithKey[ListUsersFormat]("filters")
+
+// ListNotificationsFormat filtros propios del listado de todas las notificaciones (super usuario), se concatena con
+// cmm.PaginationFormatValidate: search filtra por el mensaje y startDate y endDate por la fecha de creacion
+type ListNotificationsFormat struct {
+	Username           string `json:"username" in:"query" validate:"omitempty,max=32"`
+	IdTypeNotification string `json:"idTypeNotification" in:"query" validate:"omitempty,mongodb"`
+	IdStatus           string `json:"idStatus" in:"query" validate:"omitempty,mongodb"`
+}
+
+// Se inyecta en "filters" porque "payload" lo ocupa la paginacion
+var ListNotificationsFormatValidate = common.FormatValidateMiddlewareWithKey[ListNotificationsFormat]("filters")

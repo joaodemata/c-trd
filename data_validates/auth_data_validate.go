@@ -10,6 +10,8 @@ import (
 	fv "c_trd/format_validates"
 	"c_trd/models"
 	"c_trd/services"
+
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // Mensaje del login cuando falla el usuario o la contraseña, es el mismo en ambos casos para no revelar que usuarios existen
@@ -18,14 +20,14 @@ const invalidCredentialsMessage = "Usuario o contraseña inválidos"
 // Hash con formato valido que se verifica cuando el usuario no existe, asi el login tarda lo mismo exista o no
 var dummyPasswordHash = fmt.Sprintf("pbkdf2_sha256$%d$%s$%s", cmm.PasswordHashIterations, strings.Repeat("A", 22), strings.Repeat("A", 43))
 
-// validateUserIsUnique valida que el username y el email (si viene) no los use otro usuario. El middleware responde el
-// error retornado
-func validateUserIsUnique(username string, email *string) *cmm.ErrorHandler {
+// validateUserIsUnique valida que el username y el email (si viene) no los use otro usuario distinto de idUser (al
+// crear idUser es primitive.NilObjectID). El middleware responde el error retornado
+func validateUserIsUnique(idUser primitive.ObjectID, username string, email *string) *cmm.ErrorHandler {
 	existing, err := services.GetUserByUsernameService(username)
 	if !err.IsEmtpy() {
 		return err
 	}
-	if !existing.ID.IsZero() {
+	if !existing.ID.IsZero() && existing.ID != idUser {
 		return cmm.NewErrorHandler(fmt.Errorf("username %s", username), fmt.Sprintf("Ya existe un usuario con el username enviado: %s", username), cmm.LevelError, "DVAUT004")
 	}
 
@@ -37,7 +39,7 @@ func validateUserIsUnique(username string, email *string) *cmm.ErrorHandler {
 	if !err.IsEmtpy() {
 		return err
 	}
-	if !existing.ID.IsZero() {
+	if !existing.ID.IsZero() && existing.ID != idUser {
 		return cmm.NewErrorHandler(fmt.Errorf("email %s", *email), fmt.Sprintf("Ya existe un usuario con el email enviado: %s", *email), cmm.LevelError, "DVAUT005")
 	}
 
@@ -223,7 +225,7 @@ func CreateUserDataValidate(next http.Handler) http.Handler {
 			return
 		}
 
-		err = validateUserIsUnique(payload.Username, payload.Email)
+		err = validateUserIsUnique(primitive.NilObjectID, payload.Username, payload.Email)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
 			return
@@ -305,6 +307,160 @@ func ResetUserPasswordDataValidate(next http.Handler) http.Handler {
 		}
 
 		r = cmm.SetInRequestContext(r, "targetUser", &user)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// validateApisExist valida que las APIs enviadas existan y no esten borradas. Retorna sus ids en el mismo orden
+func validateApisExist(idApisHex []string) ([]primitive.ObjectID, *cmm.ErrorHandler) {
+	ids := make([]primitive.ObjectID, 0, len(idApisHex))
+	for _, idHex := range idApisHex {
+		id, err := cmm.ParseHexToObjectId(idHex)
+		if !err.IsEmtpy() {
+			return []primitive.ObjectID{}, err
+		}
+		ids = append(ids, id)
+	}
+
+	if len(ids) == 0 {
+		return ids, cmm.NewEmptyErrorHandler()
+	}
+
+	found, err := services.GetApisByIDsService(ids)
+	if !err.IsEmtpy() {
+		return []primitive.ObjectID{}, err
+	}
+
+	foundIDs := make(map[primitive.ObjectID]bool, len(found))
+	for _, api := range found {
+		foundIDs[api.ID] = true
+	}
+
+	for _, id := range ids {
+		if !foundIDs[id] {
+			return []primitive.ObjectID{}, cmm.NewErrorHandler(fmt.Errorf("id_api %s", id.Hex()), fmt.Sprintf("La API enviada no existe: %s", id.Hex()), cmm.LevelError, "DVAUT026")
+		}
+	}
+
+	return ids, cmm.NewEmptyErrorHandler()
+}
+
+// UpdateMyUserDataValidate valida que el usuario de la sesion siga activo y que el email no lo use otro usuario.
+// Deja el usuario en el contexto (authUser)
+func UpdateMyUserDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.UpdateMyUserFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVAUT027", nil, err)
+			return
+		}
+
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVAUT028", nil, err)
+			return
+		}
+
+		authUser, err := services.GetUserService(authSession.IDUser)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if authUser.ID.IsZero() || !authUser.IsActive {
+			res.Send(http.StatusUnauthorized, "FAIL", "Usuario no disponible", "DVAUT029", nil)
+			return
+		}
+
+		err = validateUserIsUnique(authUser.ID, authUser.Username, payload.Email)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "authUser", &authUser)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// UpdateUserDataValidate valida que el usuario exista, que el privilegio exista y que el username, el email y las
+// APIs sean validos. Solo existe un super usuario: no se puede asignar ese privilegio a otro usuario y el super usuario
+// no puede quitarse el privilegio ni desactivarse. Deja en el contexto el usuario (targetUser) y los datos de acceso
+// ya validados (userAccess)
+func UpdateUserDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.UpdateUserFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVAUT030", nil, err)
+			return
+		}
+
+		idUser, err := cmm.ParseHexToObjectId(payload.IdUser)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		targetUser, err := services.GetUserService(idUser)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if targetUser.ID.IsZero() {
+			res.Error("FAIL", "El usuario enviado no existe", "DVAUT031", payload.IdUser, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		privilege, err := findCatalog(payload.IdTypePrivilege, cmm.CatalogTypeUserPrivileges)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if privilege.ID.IsZero() {
+			res.Error("FAIL", "El privilegio enviado no existe", "DVAUT032", payload.IdTypePrivilege, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		isSuperUser := targetUser.IDTypePrivilege == cmm.UserPrivilegeSuperUser.ID
+		if !isSuperUser && privilege.ID == cmm.UserPrivilegeSuperUser.ID {
+			res.Error("FAIL", "Solo puede existir un super usuario", "DVAUT033", payload.IdTypePrivilege, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if isSuperUser && privilege.ID != cmm.UserPrivilegeSuperUser.ID {
+			res.Error("FAIL", "El super usuario no puede cambiar su privilegio", "DVAUT034", payload.IdTypePrivilege, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if isSuperUser && !*payload.IsActive {
+			res.Error("FAIL", "El super usuario no puede desactivarse", "DVAUT035", nil, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		err = validateUserIsUnique(targetUser.ID, payload.Username, payload.Email)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		availableApis, err := validateApisExist(payload.AvailableApis)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		userAccess := models.UserAccessData{
+			Username:              payload.Username,
+			Privilege:             privilege,
+			IsActive:              *payload.IsActive,
+			MaxTriggersQuantity:   payload.MaxTriggersQuantity,
+			MaxConditionsQuantity: payload.MaxConditionsQuantity,
+			AvailableApis:         availableApis,
+		}
+
+		r = cmm.SetInRequestContext(r, "targetUser", &targetUser)
+		r = cmm.SetInRequestContext(r, "userAccess", &userAccess)
 		next.ServeHTTP(w, r)
 	})
 }
