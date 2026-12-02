@@ -361,3 +361,20 @@ const (
 	LoginMaxFailedAttempts = 5
 	LoginLockDuration      = 15 * time.Minute
 )
+
+// Notificaciones. El hook y el cronjob las crean pendientes y el cronjob de envio las manda por su canal
+const (
+	// Variable de entorno con el token del bot de telegram (BotFather). Sin token no se envia nada
+	TelegramBotTokenEnv = "JM_CTRD_SECRET_TELEGRAM_BOT_TOKEN"
+	// Variable de entorno opcional con la URL de la API de telegram (para pruebas), por defecto la oficial
+	TelegramAPIURLEnv     = "JM_CTRD_TELEGRAM_API_URL"
+	TelegramDefaultAPIURL = "https://api.telegram.org"
+	// Largo maximo del texto de un mensaje de telegram (en caracteres)
+	TelegramMaxMessageLength = 4096
+	// Tiempo maximo de cada envio
+	NotificationSendTimeout = 10 * time.Second
+	// Intentos de envio tras los que una notificacion fallida ya no se reintenta
+	NotificationMaxAttempts = 5
+	// Notificaciones que envia cada ciclo del cronjob, el resto espera al siguiente
+	NotificationSendBatchSize = 50
+)
