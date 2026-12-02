@@ -6,6 +6,7 @@ import (
 	"c_trd/models"
 	"c_trd/services"
 	"net/http"
+	"strings"
 
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -225,6 +226,64 @@ func GetBacktestRunDataValidate(next http.Handler) http.Handler {
 		}
 
 		r = cmm.SetInRequestContext(r, "backtestRun", &run)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ListNotificationsDataValidate busca el usuario del filtro username (las notificaciones guardan solo el id_user) y
+// los catalogos de tipo y status enviados. Deja en el contexto el filtro ya resuelto (notificationsFilter)
+func ListNotificationsDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		filters, err := cmm.GetFromRequestContext[*fv.ListNotificationsFormat](r, "filters")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVLIS017", nil, err)
+			return
+		}
+
+		notificationsFilter := models.NotificationsFilterData{}
+
+		if filters.Username != "" {
+			user, err := services.GetUserByUsernameService(strings.ToLower(strings.TrimSpace(filters.Username)))
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			if user.ID.IsZero() {
+				res.Error("FAIL", "El usuario enviado no existe", "DVLIS018", filters.Username, cmm.NewEmptyErrorHandler())
+				return
+			}
+			notificationsFilter.IDUser = user.ID
+		}
+
+		if filters.IdTypeNotification != "" {
+			typeNotification, err := findCatalog(filters.IdTypeNotification, cmm.CatalogTypeNotification)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			if typeNotification.ID.IsZero() {
+				res.Error("FAIL", "El tipo de notificacion enviado no existe", "DVLIS019", filters.IdTypeNotification, cmm.NewEmptyErrorHandler())
+				return
+			}
+			notificationsFilter.TagTypeNotification = typeNotification.Tag
+		}
+
+		if filters.IdStatus != "" {
+			status, err := findCatalog(filters.IdStatus, cmm.CatalogTypeNotificationStatus)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			if status.ID.IsZero() {
+				res.Error("FAIL", "El status de notificacion enviado no existe", "DVLIS020", filters.IdStatus, cmm.NewEmptyErrorHandler())
+				return
+			}
+			notificationsFilter.IDStatus = status.ID
+		}
+
+		r = cmm.SetInRequestContext(r, "notificationsFilter", &notificationsFilter)
 		next.ServeHTTP(w, r)
 	})
 }
