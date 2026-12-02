@@ -22,4 +22,5 @@ var RegistryList = []cmm.ModelRegistry{
 	{Name: "condition_evaluations", Ptr: &ConditionEvaluationsModel},
 	{Name: "backtest_datasets", Ptr: &BacktestDatasetsModel},
 	{Name: "backtest_runs", Ptr: &BacktestRunsModel},
+	{Name: "notifications", Ptr: &NotificationsModel},
 }
