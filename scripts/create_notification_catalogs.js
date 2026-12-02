@@ -1,5 +1,5 @@
 // Prepara la base de datos para las notificaciones: catalogos TYPE_NOTIFICATION (oportunidad, sistema, revision,
-// corrida de agentes, backtest, condicion, portafolio, resumen y seguridad),
+// corrida de agentes, backtest, condicion, portafolio, resumen, seguridad y frontend),
 // NOTIFICATION_STATUS (pendiente, enviada y fallida) e indices de notifications.
 // Los ids son fijos para que el catalogo sea el mismo en todos los ambientes (mismos valores que common/constants.go).
 // Se puede ejecutar varias veces: los catalogos se crean si faltan y si existen no se tocan; createIndex no hace nada
@@ -72,6 +72,13 @@ const CATALOGS = [
     description: "Nueva sesion o varios intentos fallidos de inicio de sesion.",
   },
   {
+    _id: ObjectId("6b105c95cd51b3497ca76ff9"),
+    type_catalog: "TYPE_NOTIFICATION",
+    tag: "FRONTEND",
+    name: "Frontend",
+    description: "Aviso que el frontend muestra al usuario dueño de la notificacion.",
+  },
+  {
     _id: ObjectId("6b0f16c611a586c71b29eb8c"),
     type_catalog: "NOTIFICATION_STATUS",
     tag: "NOTIFICATION-PENDING",
@@ -128,5 +135,11 @@ db.notifications.createIndex({ dedup_key: 1 }, { name: "uniq_notifications_dedup
 // Cola de envio (pendientes y fallidas mas antiguas) e historial de cada usuario
 db.notifications.createIndex({ tag_status: 1, created_date: 1 }, { name: "idx_notifications_status_created" });
 db.notifications.createIndex({ id_user: 1, created_date: -1 }, { name: "idx_notifications_user_created" });
+
+// Notificaciones del frontend del usuario de la sesion (/list/my_notifications)
+db.notifications.createIndex(
+  { id_user: 1, tag_type_notification: 1, created_date: -1 },
+  { name: "idx_notifications_user_type_created" },
+);
 
 print("Catalogos e indices de notificaciones listos");

@@ -87,7 +87,7 @@ var (
 
 // TYPE_NOTIFICATION. Origen de la notificacion: una oportunidad (cambio de status), el sistema (errores, cronjobs,
 // runners), una revision pendiente del super usuario, la corrida de los agentes, un backtest, una condicion, el
-// portafolio, el resumen semanal o la seguridad de la cuenta. Se crean con scripts/create_notification_catalogs.js
+// portafolio, el resumen semanal, la seguridad de la cuenta o un aviso en el frontend. Se crean con scripts/create_notification_catalogs.js
 var (
 	NotificationTypeOpportunity = CatalogStatus{ID: mustParseObjectId("6b1054a359b1f285061741f0"), Tag: "OPPORTUNITY", Name: "Oportunidad"}
 	NotificationTypeSystem      = CatalogStatus{ID: mustParseObjectId("6b1054a3f5ba70bf295b6b4f"), Tag: "SYSTEM", Name: "Sistema"}
@@ -98,6 +98,8 @@ var (
 	NotificationTypePortfolio   = CatalogStatus{ID: mustParseObjectId("6b1055358d59b0a5fb096475"), Tag: "PORTFOLIO", Name: "Portafolio"}
 	NotificationTypeDigest      = CatalogStatus{ID: mustParseObjectId("6b10553525aa7853f840f71a"), Tag: "DIGEST", Name: "Resumen"}
 	NotificationTypeSecurity    = CatalogStatus{ID: mustParseObjectId("6b10553595b7379f5f553ec8"), Tag: "SECURITY", Name: "Seguridad"}
+	// Se muestra en el frontend al usuario dueño (/list/my_notifications): no tiene destino externo y nace enviada
+	NotificationTypeFrontend = CatalogStatus{ID: mustParseObjectId("6b105c95cd51b3497ca76ff9"), Tag: "FRONTEND", Name: "Frontend"}
 )
 
 // TYPE_TRANSACTION. Transacciones del portfolio: compra y venta mueven la posicion del asset, el dividendo suma a la
@@ -148,19 +150,21 @@ var (
 
 // Valores de type_catalog en la coleccion catalogs
 const (
-	CatalogTypeGenericStatus     = "GENERIC_STATUS"
-	CatalogTypeOpportunityStatus = "OPPORTUNITY_STATUS"
-	CatalogTypeAction            = "TYPE_ACTION"
-	CatalogTypeAsset             = "TYPE_ASSET"
-	CatalogTypeCandleStick       = "TYPE_CANDLE_STICK"
-	CatalogTypeCancelReason      = "CANCEL_REASON"
-	CatalogTypeCondition         = "TYPE_CONDITION"
-	CatalogTypeUserPrivileges    = "USER_PRIVILEGES"
-	CatalogTypeVisibility        = "TYPE_VISIBILITY"
-	CatalogTypeAgentThesisStatus = "AGENT_THESIS_STATUS"
-	CatalogTypeAgentRunStatus    = "AGENT_RUN_STATUS"
-	CatalogTypeTransaction       = "TYPE_TRANSACTION"
-	CatalogTypeBacktestRunStatus = "BACKTEST_RUN_STATUS"
+	CatalogTypeGenericStatus      = "GENERIC_STATUS"
+	CatalogTypeOpportunityStatus  = "OPPORTUNITY_STATUS"
+	CatalogTypeAction             = "TYPE_ACTION"
+	CatalogTypeAsset              = "TYPE_ASSET"
+	CatalogTypeCandleStick        = "TYPE_CANDLE_STICK"
+	CatalogTypeCancelReason       = "CANCEL_REASON"
+	CatalogTypeCondition          = "TYPE_CONDITION"
+	CatalogTypeUserPrivileges     = "USER_PRIVILEGES"
+	CatalogTypeVisibility         = "TYPE_VISIBILITY"
+	CatalogTypeAgentThesisStatus  = "AGENT_THESIS_STATUS"
+	CatalogTypeAgentRunStatus     = "AGENT_RUN_STATUS"
+	CatalogTypeTransaction        = "TYPE_TRANSACTION"
+	CatalogTypeBacktestRunStatus  = "BACKTEST_RUN_STATUS"
+	CatalogTypeNotification       = "TYPE_NOTIFICATION"
+	CatalogTypeNotificationStatus = "NOTIFICATION_STATUS"
 )
 
 // Formatos de respuesta de las APIs (response_format de la coleccion apis). Cada callback declara

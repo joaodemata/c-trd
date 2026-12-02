@@ -70,7 +70,8 @@ type NotificationData struct {
 	Comment     string
 }
 
-// NewNotificationModel crea la notificacion en status pendiente, sin intentos ni datos de entrega
+// NewNotificationModel crea la notificacion en status pendiente, sin intentos ni datos de entrega. Las de tipo
+// FRONTEND no tienen destino externo: nacen enviadas (sent_at es la fecha de creacion) porque el frontend las consulta
 func NewNotificationModel(typeNotification cmm.CatalogStatus, data NotificationData) (NotificationsModelType, *cmm.ErrorHandler) {
 	var notification NotificationsModelType
 
@@ -80,11 +81,19 @@ func NewNotificationModel(typeNotification cmm.CatalogStatus, data NotificationD
 	if strings.TrimSpace(data.Message) == "" {
 		return notification, cmm.NewErrorHandler(fmt.Errorf("message vacio"), "La notificacion necesita un mensaje", cmm.LevelError, "MNOTE002")
 	}
-	if strings.TrimSpace(data.Destination) == "" {
+	isFrontend := typeNotification.ID == cmm.NotificationTypeFrontend.ID
+	if !isFrontend && strings.TrimSpace(data.Destination) == "" {
 		return notification, cmm.NewErrorHandler(fmt.Errorf("destination vacio"), "El usuario no tiene destino configurado para recibir notificaciones", cmm.LevelError, "MNOTE003")
 	}
 
 	now := time.Now().UTC()
+
+	status := cmm.NotificationStatusPending
+	var sentAt *time.Time
+	if isFrontend {
+		status = cmm.NotificationStatusSent
+		sentAt = &now
+	}
 
 	return NotificationsModelType{
 		ID:                   primitive.NewObjectID(),
@@ -98,12 +107,12 @@ func NewNotificationModel(typeNotification cmm.CatalogStatus, data NotificationD
 		Configs:              map[string]any{},
 		DedupKey:             data.DedupKey,
 
-		IDStatus:  cmm.NotificationStatusPending.ID,
-		TagStatus: cmm.NotificationStatusPending.Tag,
-		Status:    cmm.NotificationStatusPending.Name,
+		IDStatus:  status.ID,
+		TagStatus: status.Tag,
+		Status:    status.Name,
 
 		Attempts:          0,
-		SentAt:            nil,
+		SentAt:            sentAt,
 		ProviderMessageID: nil,
 		ErrorTrackingCode: nil,
 		ErrorDetail:       nil,
@@ -118,4 +127,11 @@ func NewNotificationModel(typeNotification cmm.CatalogStatus, data NotificationD
 		LastUpdatedAt: now,
 		LogicalDelete: false,
 	}, cmm.NewEmptyErrorHandler()
+}
+
+// NotificationsFilterData filtros ya validados del listado de notificaciones. Los valores en cero no filtran
+type NotificationsFilterData struct {
+	IDUser              primitive.ObjectID
+	TagTypeNotification string
+	IDStatus            primitive.ObjectID
 }

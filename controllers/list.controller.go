@@ -545,3 +545,59 @@ func ListUsersController() http.HandlerFunc {
 		res.Send(http.StatusOK, "SUCCESS", "Listado de usuarios.", "CLIS016", map[string]any{"users": users, "page": total})
 	}
 }
+
+// ListMyNotificationsController lista las notificaciones de tipo FRONTEND del usuario de la sesion (cualquier
+// privilegio, incluido el super usuario). search filtra por el mensaje y startDate y endDate por la fecha de creacion
+func ListMyNotificationsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*cmm.PaginationFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE029", nil, err)
+			return
+		}
+
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE030", nil, err)
+			return
+		}
+
+		notifications, total, err := services.GetNotificationsService(payload.Limit, payload.Page, payload.Search, payload.StartDate, payload.EndDate, authSession.IDUser, cmm.NotificationTypeFrontend.Tag, primitive.NilObjectID)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Listado de notificaciones del usuario.", "CLIS017", map[string]any{"notifications": notifications, "page": total})
+	}
+}
+
+// ListNotificationsController lista todas las notificaciones (super usuario) con los filtros resueltos en
+// ListNotificationsDataValidate. search filtra por el mensaje y startDate y endDate por la fecha de creacion
+func ListNotificationsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*cmm.PaginationFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE031", nil, err)
+			return
+		}
+
+		notificationsFilter, err := cmm.GetFromRequestContext[*models.NotificationsFilterData](r, "notificationsFilter")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE032", nil, err)
+			return
+		}
+
+		notifications, total, err := services.GetNotificationsService(payload.Limit, payload.Page, payload.Search, payload.StartDate, payload.EndDate, notificationsFilter.IDUser, notificationsFilter.TagTypeNotification, notificationsFilter.IDStatus)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Listado de notificaciones.", "CLIS018", map[string]any{"notifications": notifications, "page": total})
+	}
+}

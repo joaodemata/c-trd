@@ -67,3 +67,36 @@ func TestNewNotificationModelRejectsMissingData(t *testing.T) {
 		})
 	}
 }
+
+// Las notificaciones del frontend no tienen destino externo y nacen enviadas
+func TestNewNotificationModelFrontend(t *testing.T) {
+	t.Parallel()
+
+	data := validNotificationData()
+	data.Destination = ""
+
+	notification, err := models.NewNotificationModel(cmm.NotificationTypeFrontend, data)
+	testutil.RequireEmptyError(t, err)
+
+	if notification.TagTypeNotification != cmm.NotificationTypeFrontend.Tag {
+		t.Errorf("tipo = %s, se esperaba %s", notification.TagTypeNotification, cmm.NotificationTypeFrontend.Tag)
+	}
+	if notification.IDStatus != cmm.NotificationStatusSent.ID || notification.TagStatus != cmm.NotificationStatusSent.Tag {
+		t.Errorf("status = %s, se esperaba %s", notification.TagStatus, cmm.NotificationStatusSent.Tag)
+	}
+	if notification.SentAt == nil || !notification.SentAt.Equal(notification.CreatedDate) {
+		t.Errorf("sentAt = %v, se esperaba la fecha de creacion %v", notification.SentAt, notification.CreatedDate)
+	}
+}
+
+// El frontend sigue necesitando mensaje y llave unica
+func TestNewNotificationModelFrontendRequiresMessage(t *testing.T) {
+	t.Parallel()
+
+	data := validNotificationData()
+	data.Destination = ""
+	data.Message = ""
+
+	_, err := models.NewNotificationModel(cmm.NotificationTypeFrontend, data)
+	testutil.RequireTrackingCode(t, err, "MNOTE002")
+}
