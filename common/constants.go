@@ -77,6 +77,29 @@ var (
 	BacktestRunStatusFailed  = CatalogStatus{ID: mustParseObjectId("6b0492281b0fa548773d30c0"), Tag: "BACKTEST-FAILED", Name: "Fallida"}
 )
 
+// NOTIFICATION_STATUS. Entrega de cada notificacion: se crea pendiente y queda enviada o fallida segun la respuesta
+// del proveedor. Se crean con scripts/create_notification_catalogs.js
+var (
+	NotificationStatusPending = CatalogStatus{ID: mustParseObjectId("6b0f16c611a586c71b29eb8c"), Tag: "NOTIFICATION-PENDING", Name: "Pendiente"}
+	NotificationStatusSent    = CatalogStatus{ID: mustParseObjectId("6b0f16c6338fdd2fc09dcd5b"), Tag: "NOTIFICATION-SENT", Name: "Enviada"}
+	NotificationStatusFailed  = CatalogStatus{ID: mustParseObjectId("6b0f16c655ee39327b50f3fa"), Tag: "NOTIFICATION-FAILED", Name: "Fallida"}
+)
+
+// TYPE_NOTIFICATION. Origen de la notificacion: una oportunidad (cambio de status), el sistema (errores, cronjobs,
+// runners), una revision pendiente del super usuario, la corrida de los agentes, un backtest, una condicion, el
+// portafolio, el resumen semanal o la seguridad de la cuenta. Se crean con scripts/create_notification_catalogs.js
+var (
+	NotificationTypeOpportunity = CatalogStatus{ID: mustParseObjectId("6b1054a359b1f285061741f0"), Tag: "OPPORTUNITY", Name: "Oportunidad"}
+	NotificationTypeSystem      = CatalogStatus{ID: mustParseObjectId("6b1054a3f5ba70bf295b6b4f"), Tag: "SYSTEM", Name: "Sistema"}
+	NotificationTypeReview      = CatalogStatus{ID: mustParseObjectId("6b1054a3db1d4d047ea2f257"), Tag: "REVIEW", Name: "Revision"}
+	NotificationTypeAgentRun    = CatalogStatus{ID: mustParseObjectId("6b105534b5b881ecb433e17a"), Tag: "AGENT_RUN", Name: "Corrida de agentes"}
+	NotificationTypeBacktest    = CatalogStatus{ID: mustParseObjectId("6b1055344ad7533db5c38bff"), Tag: "BACKTEST", Name: "Backtest"}
+	NotificationTypeCondition   = CatalogStatus{ID: mustParseObjectId("6b10553415f9179a253171a2"), Tag: "CONDITION", Name: "Condicion"}
+	NotificationTypePortfolio   = CatalogStatus{ID: mustParseObjectId("6b1055358d59b0a5fb096475"), Tag: "PORTFOLIO", Name: "Portafolio"}
+	NotificationTypeDigest      = CatalogStatus{ID: mustParseObjectId("6b10553525aa7853f840f71a"), Tag: "DIGEST", Name: "Resumen"}
+	NotificationTypeSecurity    = CatalogStatus{ID: mustParseObjectId("6b10553595b7379f5f553ec8"), Tag: "SECURITY", Name: "Seguridad"}
+)
+
 // TYPE_TRANSACTION. Transacciones del portfolio: compra y venta mueven la posicion del asset, el dividendo suma a la
 // ganancia realizada y el deposito y el retiro son movimientos de efectivo sin asset. Se crean con scripts/create_portfolio_catalogs.js
 var (
