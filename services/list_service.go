@@ -1882,3 +1882,26 @@ func GetExpiredWebhookConditionsService(now time.Time) ([]models.ConditionsModel
 
 	return result, cmm.NewEmptyErrorHandler()
 }
+
+// GetApisByIDsService busca las APIs no borradas de ids. Las que no existen no vienen en el resultado
+func GetApisByIDsService(ids []primitive.ObjectID) ([]models.ApisModelType, *cmm.ErrorHandler) {
+	result := []models.ApisModelType{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"_id": bson.M{"$in": ids}, "logical_delete": false}
+
+	cursor, err := models.ApisModel.Find(ctx, filter)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE078")
+	}
+	defer cursor.Close(ctx)
+
+	err = cursor.All(ctx, &result)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE079")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}

@@ -6,6 +6,7 @@ import (
 
 	cmm "c_trd/common"
 
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 )
@@ -41,7 +42,7 @@ type UsersModelType struct {
 	MaxTriggersQuantity   *int                 `bson:"max_triggers_quantity" json:"maxTriggersQuantity" description:"Maximo de triggers que puede crear, null sin limite"`
 	MaxConditionsQuantity *int                 `bson:"max_conditions_quantity" json:"maxConditionsQuantity" description:"Maximo de condiciones que puede crear, null sin limite"`
 	AvailableApis         []primitive.ObjectID `bson:"available_apis" json:"availableApis" description:"APIs que puede usar en sus condiciones, [] si aun no se restringe"`
-	Config                map[string]any       `bson:"config" json:"config" description:"Preferencias del usuario (idioma, zona horaria, etc), {} si no tiene"`
+	Config                UserConfig           `bson:"config" json:"config" description:"Preferencias del usuario (telegram, etc)"`
 	IDCreatedBy           *primitive.ObjectID  `bson:"id_created_by" json:"idCreatedBy" description:"Usuario que lo creo, null si se creo desde el servidor"`
 
 	// Comunes
@@ -52,6 +53,13 @@ type UsersModelType struct {
 	CoreVersion   string    `bson:"core_version" json:"-" description:"Version del Core"`
 	UserDB        string    `bson:"user_db" json:"-" description:"Usuario de Base de datos que hizo el registro"`
 	SchemaDB      string    `bson:"schema_db" json:"-" description:"Versionado de la Base de datos"`
+}
+
+// UserConfig preferencias del usuario. Los usuarios creados antes tienen config {}: los campos quedan en null
+type UserConfig struct {
+	// chat_id que recibe el bot de telegram cuando el usuario le envia /start (el username no sirve para enviar
+	// mensajes). Negativo en grupos
+	TelegramChatID *int64 `bson:"telegram_chat_id" json:"telegramChatId" description:"chat_id de telegram para las notificaciones, null si no lo configuro"`
 }
 
 // RecordOwnerData usuario que creo el registro con su privilegio al momento de crearlo. Se embebe en los triggers,
@@ -137,7 +145,7 @@ func NewUserModel(username string, privilege CatalogsModelType, passwordHash str
 		PasswordUpdatedAt:    now,
 		FailedLoginAttempts:  0,
 		AvailableApis:        []primitive.ObjectID{},
-		Config:               map[string]any{},
+		Config:               UserConfig{},
 
 		// Auditoría
 		CoreDB:      os.Getenv("JM_CTRD_MDB_NAME"),
@@ -158,4 +166,70 @@ func NewUserModel(username string, privilege CatalogsModelType, passwordHash str
 	}
 
 	return user, cmm.NewEmptyErrorHandler()
+}
+
+// UPDATES
+
+// UserProfileData datos que el usuario puede actualizar de su propia cuenta. Reemplazan los guardados: null borra el dato
+type UserProfileData struct {
+	Email          *string
+	Name           *string
+	LastName       *string
+	TelegramChatID *int64
+}
+
+// UserAccessData datos que solo el super usuario actualiza. Reemplazan los guardados: null en los maximos es sin limite
+type UserAccessData struct {
+	Username              string
+	Privilege             CatalogsModelType
+	IsActive              bool
+	MaxTriggersQuantity   *int
+	MaxConditionsQuantity *int
+	AvailableApis         []primitive.ObjectID
+}
+
+// NewUserUpdateSet arma el $set de la actualizacion del usuario: siempre los datos del perfil y, si access no es nil,
+// tambien los de acceso con el privilegio copiado del catalogo. availableApis nil se guarda como []
+func NewUserUpdateSet(profile UserProfileData, access *UserAccessData, now time.Time) bson.M {
+	set := bson.M{
+		"email":                   profile.Email,
+		"name":                    profile.Name,
+		"last_name":               profile.LastName,
+		"config.telegram_chat_id": profile.TelegramChatID,
+		"last_updated_at":         now,
+	}
+
+	if access == nil {
+		return set
+	}
+
+	availableApis := access.AvailableApis
+	if availableApis == nil {
+		availableApis = []primitive.ObjectID{}
+	}
+
+	set["username"] = access.Username
+	set["id_type_privilege"] = access.Privilege.ID
+	set["tag_privilege"] = access.Privilege.Tag
+	set["name_privilege"] = access.Privilege.Name
+	set["description_privilege"] = access.Privilege.Description
+	set["is_active"] = access.IsActive
+	set["max_triggers_quantity"] = access.MaxTriggersQuantity
+	set["max_conditions_quantity"] = access.MaxConditionsQuantity
+	set["available_apis"] = availableApis
+
+	return set
+}
+
+// UserSessionDataChanged indica si cambia algun dato que las sesiones copian del usuario (username y privilegio) o si
+// se desactiva. En ese caso se cierran sus sesiones para que no sigan con los datos viejos
+func UserSessionDataChanged(user UsersModelType, access UserAccessData) bool {
+	if user.Username != access.Username {
+		return true
+	}
+	if user.IDTypePrivilege != access.Privilege.ID {
+		return true
+	}
+
+	return user.IsActive && !access.IsActive
 }

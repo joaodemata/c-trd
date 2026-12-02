@@ -256,3 +256,99 @@ func ResetUserPasswordController() http.HandlerFunc {
 		res.Send(http.StatusOK, "SUCCESS", "Contraseña del usuario actualizada", "CAUT006", nil)
 	}
 }
+
+// UpdateMyUserController reemplaza los datos del perfil del usuario de la sesion y retorna el usuario actualizado
+func UpdateMyUserController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.UpdateMyUserFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		authUser, err := cmm.GetFromRequestContext[*models.UsersModelType](r, "authUser")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		profile := models.UserProfileData{
+			Email:          payload.Email,
+			Name:           payload.Name,
+			LastName:       payload.LastName,
+			TelegramChatID: payload.TelegramChatId,
+		}
+
+		err = services.UpdateUserService(authUser.ID, profile, nil, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		updatedUser, err := services.GetUserService(authUser.ID)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Usuario actualizado", "CAUT007", updatedUser)
+	}
+}
+
+// UpdateUserController el super usuario reemplaza los datos de un usuario. Si cambia el username o el privilegio
+// (las sesiones guardan una copia) o se desactiva, se cierran todas sus sesiones. Retorna el usuario actualizado
+func UpdateUserController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.UpdateUserFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		targetUser, err := cmm.GetFromRequestContext[*models.UsersModelType](r, "targetUser")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		userAccess, err := cmm.GetFromRequestContext[*models.UserAccessData](r, "userAccess")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		profile := models.UserProfileData{
+			Email:          payload.Email,
+			Name:           payload.Name,
+			LastName:       payload.LastName,
+			TelegramChatID: payload.TelegramChatId,
+		}
+		closeSessions := models.UserSessionDataChanged(*targetUser, *userAccess)
+
+		err = services.UpdateUserService(targetUser.ID, profile, userAccess, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		if closeSessions {
+			err = services.DeleteUserSessionsService(targetUser.ID)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+		}
+
+		updatedUser, err := services.GetUserService(targetUser.ID)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Usuario actualizado", "CAUT008", updatedUser)
+	}
+}
