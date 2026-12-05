@@ -3,12 +3,16 @@ package controllers
 import (
 	fv "c_trd/format_validates"
 	"c_trd/models"
+	"c_trd/notifications"
 	"c_trd/providers"
 	"c_trd/services"
+	"log"
 	"net/http"
 	"time"
 
 	cmm "c_trd/common"
+
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // TriggerHookController crea o cancela la oportunidad del trigger que disparo el sistema externo
@@ -128,6 +132,32 @@ func TriggerHookController() http.HandlerFunc {
 
 			// Avisamos a los clientes del websocket que recarguen el listado de oportunidades
 			cmm.PublishEvent(cmm.Event{TypeEvent: cmm.EventOpportunitiesUpdated})
+
+			// Notificamos al dueño la oportunidad creada (o activa si nacio sin condiciones) en una go rutina, asi el
+			// hook no espera a la base de datos. Si falla solo se registra en el log: la oportunidad ya existe
+			go func(opportunity models.OpportunitiesModelType) {
+				recipients, err := services.GetNotificationRecipientsService([]primitive.ObjectID{opportunity.IDUser})
+				if !err.IsEmtpy() {
+					log.Printf("No se notifico la oportunidad %s: %v", opportunity.ID.Hex(), err)
+					return
+				}
+
+				owner, isRecipient := recipients[opportunity.IDUser]
+				if !isRecipient {
+					log.Printf("No se notifico la oportunidad %s: el dueño no existe o esta inactivo", opportunity.ID.Hex())
+					return
+				}
+
+				notification, err := notifications.NewOpportunityNotification(opportunity, owner)
+				if !err.IsEmtpy() {
+					log.Printf("No se notifico la oportunidad %s: %v", opportunity.ID.Hex(), err)
+					return
+				}
+
+				if err := services.CreateNotificationService(notification); !err.IsEmtpy() {
+					log.Printf("No se notifico la oportunidad %s: %v", opportunity.ID.Hex(), err)
+				}
+			}(opportunity)
 		} else {
 			idOpportunity = existOpportunity.ID.Hex()
 		}
