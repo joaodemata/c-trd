@@ -121,10 +121,7 @@ func ExtractGoogleTrendsFileObservations(responseData []byte) ([]Observation, *c
 		return nil, cmm.NewErrorHandler(fmt.Errorf("asset %s uploaded at %s", series.IDAsset, series.UploadedAt.Format(time.RFC3339)), "Google Trends file is outdated, upload a new one", cmm.LevelWarning, "PCGTFE003")
 	}
 
-	observations := make([]Observation, len(series.Points))
-	for i, point := range series.Points {
-		observations[i] = Observation{At: point.Date.UTC(), Value: point.Value}
-	}
+	observations := googleTrendsFilePeriodEndObservations(series)
 	return observations, cmm.NewEmptyErrorHandler()
 }
 
@@ -137,14 +134,45 @@ func ExtractGoogleTrendsFileHistory(responseData []byte) ([]Observation, *cmm.Er
 		return nil, cmm.NewErrorHandler(err, "Error parsing Google Trends file response", cmm.LevelFatal, "PCGTFE004")
 	}
 
-	observations := make([]Observation, len(data.Data.Points))
-	for i, point := range data.Data.Points {
-		observations[i] = Observation{At: point.Date.UTC(), Value: point.Value}
-	}
+	observations := googleTrendsFilePeriodEndObservations(data.Data)
 	return observations, cmm.NewEmptyErrorHandler()
 }
 
-// parseGoogleTrendsFile extrae los valores de la serie y la fecha del ultimo periodo
+// googleTrendsFilePeriodEndObservations fecha cada punto al cierre de su periodo. Google rotula cada punto con el inicio
+// del periodo (el mes de noviembre es 2026-11-01), pero su valor solo es definitivo cuando el periodo termina. Fecharlo
+// al inicio hace que un mes recien cerrado ya tenga 30 dias de antiguedad (y supere el MaxDataAge del callback) y que el
+// backtest vea el mes completo desde su primer dia. El cierre es la fecha del siguiente punto; el del ultimo es un
+// periodo despues, en meses calendario si la serie es mensual
+func googleTrendsFilePeriodEndObservations(series GoogleTrendsFileSeries) []Observation {
+	points := series.Points
+	observations := make([]Observation, len(points))
+	for i, point := range points {
+		var periodEnd time.Time
+		if i+1 < len(points) {
+			periodEnd = points[i+1].Date.UTC()
+		} else {
+			periodEnd = googleTrendsFileLastPeriodEnd(series)
+		}
+		observations[i] = Observation{At: periodEnd, Value: point.Value}
+	}
+	return observations
+}
+
+// googleTrendsFileLastPeriodEnd cierre del ultimo periodo de la serie. Si los dos ultimos puntos estan a un mes calendario
+// el cierre es el mes siguiente, porque los meses no duran lo mismo; si no, la fecha mas periodSeconds
+func googleTrendsFileLastPeriodEnd(series GoogleTrendsFileSeries) time.Time {
+	points := series.Points
+	last := points[len(points)-1].Date.UTC()
+
+	isMonthly := len(points) >= 2 && points[len(points)-2].Date.UTC().AddDate(0, 1, 0).Equal(last)
+	if isMonthly {
+		return last.AddDate(0, 1, 0)
+	}
+
+	return last.Add(time.Duration(series.PeriodSeconds) * time.Second)
+}
+
+// parseGoogleTrendsFile extrae los valores de la serie y el cierre del ultimo periodo
 func parseGoogleTrendsFile(responseData []byte) ([]float64, *time.Time, *cmm.ErrorHandler) {
 	observations, err := ExtractGoogleTrendsFileObservations(responseData)
 	if !err.IsEmtpy() {
