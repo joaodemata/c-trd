@@ -2,6 +2,7 @@ package cronjobs_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -610,4 +611,41 @@ func TestNewExpiredWebhookResult(t *testing.T) {
 	if evaluation.ErrorTrackingCode == nil || *evaluation.ErrorTrackingCode != "CJCHCE005" || evaluation.Value != nil {
 		t.Errorf("evaluacion = %+v, se esperaba fallida con CJCHCE005 y sin valor", evaluation)
 	}
+}
+
+// Un CSV mensual de Google Trends recien subido no supera el MaxDataAge (35 dias) del callback: el ultimo mes completo se
+// fecha a su cierre (el 1 del mes actual) y no a su inicio, que ya tiene mas de 30 dias
+func TestValidateDataAge_GoogleTrendsMonthlyFile(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	currentMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+
+	values := []float64{60, 62, 76, 79, 69, 60, 54, 51, 53, 66, 55, 51}
+	points := make([]providers.GoogleTrendsFilePoint, len(values))
+	for i, value := range values {
+		points[i] = providers.GoogleTrendsFilePoint{Date: currentMonth.AddDate(0, i-len(values), 0), Value: value}
+	}
+	lastPeriod := currentMonth.Sub(points[len(points)-1].Date)
+
+	body, errJSON := json.Marshal(map[string]any{
+		"status": "SUCCESS",
+		"data":   providers.GoogleTrendsFileSeries{IDAsset: "asset", UploadedAt: now, PeriodSeconds: int64(lastPeriod / time.Second), Points: points},
+	})
+	if errJSON != nil {
+		t.Fatalf("json.Marshal: %v", errJSON)
+	}
+
+	callback := providers.FunctionRegistry["GoogleTrendsFilePercentileBelow"]
+	parameters := map[string]any{"percentile": int32(30), "points": int32(2)}
+
+	result, err := callback.Fn(body, parameters)
+	testutil.RequireEmptyError(t, err)
+	if result.AsOf == nil || !result.AsOf.Equal(currentMonth) {
+		t.Fatalf("asOf = %v, se esperaba %s", result.AsOf, currentMonth.Format(time.RFC3339))
+	}
+
+	// Aunque el inicio del ultimo mes tenga mas de 30 dias, su cierre esta dentro del MaxDataAge
+	err = cronjobs.ValidateDataAge(callback, result, now)
+	testutil.RequireEmptyError(t, err)
 }
