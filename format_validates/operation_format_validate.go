@@ -97,11 +97,14 @@ var GoogleTrendsSeriesFormatValidate = common.FormatValidateMiddleware[GoogleTre
 
 // ---------- Agentes ----------
 
-// CreateAgentThesisFormat tesis que el super usuario deja en la cola de los agentes (asset, accion e idea)
+// CreateAgentThesisFormat tesis que el super usuario o la empresa de agentes deja en la cola (asset, accion e idea).
+// rationale y proposedBy solo los envia el usuario agente, el data validate los exige segun el privilegio
 type CreateAgentThesisFormat struct {
-	IdAsset  string `json:"idAsset" validate:"required,mongodb"`
-	IdAction string `json:"idAction" validate:"required,mongodb"`
-	Thesis   string `json:"thesis" validate:"required,min=20,max=2000"`
+	IdAsset    string `json:"idAsset" validate:"required,mongodb"`
+	IdAction   string `json:"idAction" validate:"required,mongodb"`
+	Thesis     string `json:"thesis" validate:"required,min=20,max=2000"`
+	Rationale  string `json:"rationale" validate:"omitempty,min=20,max=4000"`
+	ProposedBy string `json:"proposedBy" validate:"omitempty,oneof=MACROECONOMIST TREND_ANALYST FINANCIAL_ANALYST CEO"`
 }
 
 var CreateAgentThesisFormatValidate = common.FormatValidateMiddleware[CreateAgentThesisFormat]
@@ -141,21 +144,49 @@ const (
 	ReviewDecisionReject  = "REJECT"
 )
 
-// ReviewConditionFormat aprobacion o rechazo de una condicion pendiente de aprobacion
+// ReviewConditionFormat aprobacion o rechazo de una condicion pendiente de aprobacion. comment es obligatorio al
+// rechazar: la empresa de agentes lo lee para no volver a proponer lo mismo
 type ReviewConditionFormat struct {
 	IdCondition string `json:"idCondition" validate:"required,mongodb"`
 	Decision    string `json:"decision" validate:"required,oneof=APPROVE REJECT"`
+	Comment     string `json:"comment" validate:"required_if=Decision REJECT,max=2000"`
 }
 
 var ReviewConditionFormatValidate = common.FormatValidateMiddleware[ReviewConditionFormat]
 
-// ReviewTriggerFormat aprobacion o rechazo de un trigger pendiente de aprobacion
+// ReviewTriggerFormat aprobacion o rechazo de un trigger pendiente de aprobacion. comment es obligatorio al rechazar
 type ReviewTriggerFormat struct {
 	IdTrigger string `json:"idTrigger" validate:"required,mongodb"`
 	Decision  string `json:"decision" validate:"required,oneof=APPROVE REJECT"`
+	Comment   string `json:"comment" validate:"required_if=Decision REJECT,max=2000"`
 }
 
 var ReviewTriggerFormatValidate = common.FormatValidateMiddleware[ReviewTriggerFormat]
+
+// ---------- Propuestas de la empresa de agentes ----------
+
+// CreateAgentProposalFormat propuesta del usuario agente que no es una tesis. idCondition solo va (y es obligatorio,
+// lo exige el data validate) en PROPOSAL-CONDITION-ADJUST y PROPOSAL-CONDITION-RETIRE
+type CreateAgentProposalFormat struct {
+	TagType     string         `json:"tagType" validate:"required,oneof=PROPOSAL-ASSET PROPOSAL-CONDITION-ADJUST PROPOSAL-CONDITION-RETIRE PROPOSAL-CALLBACK PROPOSAL-FEATURE"`
+	ProposedBy  string         `json:"proposedBy" validate:"required,oneof=MACROECONOMIST TREND_ANALYST FINANCIAL_ANALYST CEO CTO"`
+	Title       string         `json:"title" validate:"required,min=5,max=200"`
+	Rationale   string         `json:"rationale" validate:"required,min=20,max=4000"`
+	Payload     map[string]any `json:"payload"`
+	Evidence    []string       `json:"evidence" validate:"omitempty,max=20,dive,required,max=1000"`
+	IdCondition string         `json:"idCondition" validate:"omitempty,mongodb"`
+}
+
+var CreateAgentProposalFormatValidate = common.FormatValidateMiddleware[CreateAgentProposalFormat]
+
+// ReviewAgentProposalFormat aprobacion o rechazo de una propuesta pendiente. comment es obligatorio al rechazar
+type ReviewAgentProposalFormat struct {
+	IdProposal string `json:"idProposal" validate:"required,mongodb"`
+	Decision   string `json:"decision" validate:"required,oneof=APPROVE REJECT"`
+	Comment    string `json:"comment" validate:"required_if=Decision REJECT,max=2000"`
+}
+
+var ReviewAgentProposalFormatValidate = common.FormatValidateMiddleware[ReviewAgentProposalFormat]
 
 // ---------- Eliminar y revivir ----------
 

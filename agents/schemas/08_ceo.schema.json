@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CeoOutput",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["memo", "theses", "proposals", "discarded"],
+  "properties": {
+    "memo": { "type": "string", "minLength": 50, "maxLength": 3500 },
+    "theses": {
+      "type": "array",
+      "description": "At most thesesQuotaLeft",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tagAsset", "tagAction", "thesis", "rationale", "proposedBy", "sourceIdeas"],
+        "properties": {
+          "tagAsset": { "type": "string" },
+          "tagAction": {
+            "type": "string",
+            "enum": ["BUY", "CALL", "ACCUMULATION", "TO-THE-MOON", "DCA", "HEDGING", "SELL", "SHORT", "PUT", "TO-THE-HELL"]
+          },
+          "thesis": { "type": "string", "minLength": 20, "maxLength": 2000 },
+          "rationale": { "type": "string", "minLength": 20, "maxLength": 4000 },
+          "proposedBy": { "type": "string", "enum": ["MACROECONOMIST", "TREND_ANALYST", "FINANCIAL_ANALYST", "CEO"] },
+          "sourceIdeas": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } }
+        }
+      }
+    },
+    "proposals": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tagType", "proposedBy", "title", "rationale", "payload", "evidence", "idCondition", "sourceIdeas"],
+        "properties": {
+          "tagType": {
+            "type": "string",
+            "enum": ["PROPOSAL-ASSET", "PROPOSAL-CONDITION-ADJUST", "PROPOSAL-CONDITION-RETIRE", "PROPOSAL-CALLBACK",
+                     "PROPOSAL-FEATURE"]
+          },
+          "proposedBy": { "type": "string", "enum": ["MACROECONOMIST", "TREND_ANALYST", "FINANCIAL_ANALYST", "CEO"] },
+          "title": { "type": "string", "minLength": 5, "maxLength": 200 },
+          "rationale": { "type": "string", "minLength": 20, "maxLength": 4000 },
+          "payload": { "type": "object" },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": { "type": "string", "minLength": 1, "maxLength": 1000 }
+          },
+          "idCondition": { "type": "string", "pattern": "^([a-f0-9]{24})?$" },
+          "sourceIdeas": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } }
+        }
+      }
+    },
+    "discarded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ideaId", "reason"],
+        "properties": {
+          "ideaId": { "type": "string" },
+          "reason": { "type": "string", "minLength": 5, "maxLength": 500 }
+        }
+      }
+    }
+  }
+}

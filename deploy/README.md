@@ -272,8 +272,9 @@ nano /opt/ctrd/agents/env/prod.env && chmod 600 /opt/ctrd/agents/env/prod.env
 time), so the run starts on Thursday at 21:00 Spain time to spend what is left before the reset. The
 VPS clock is UTC (`timedatectl`) and cron does not follow DST, so the line uses Thursday 20:00 UTC:
 21:00 in winter (CET) and 22:00 in summer (CEST), both with at least 3 hours before the reset. Add one
-line per environment you want to run; each run takes at most 5 theses (FIFO) and the rest wait for
-the next week:
+line per environment you want to run; each run takes at most 10 theses (`AgentThesesPerRun`, FIFO, no
+priority between the super user's and the agents' theses) and the rest wait for the next week. The run
+stops after 6 hours; the theses it did not finish go back to the queue:
 
 ```
 0 20 * * 4 /opt/ctrd/agents/run_agents.sh prod
@@ -283,14 +284,26 @@ the next week:
 `tail -f /opt/ctrd/agents/logs/dev-$(date -u +%Y%m%d).log`. If Claude fails (e.g. the plan usage ran
 out) the run stops and the theses go back to the queue for the next Thursday.
 
+**Snapshot only** (what the agents company will read; it does not take theses nor call Claude). The
+binary prints the JSON to stdout and its logs to stderr. The environment's API must already have the
+`/list/agent_signals`, `/list/agent_performance` and `/list/agent_history` routes:
+
+```bash
+sudo -iu ctrd-agent
+set -a; . /opt/ctrd/agents/env/dev.env; set +a
+/opt/ctrd/agents/bin/agent_runner-dev -snapshot-only > ~/snapshot-dev.json
+wc -c ~/snapshot-dev.json        # at most 100000 bytes; "truncated" lists the parts that were cut
+```
+
 **Weekly flow** (super user):
 
 1. Queue the theses: `POST /operation/create/agent_thesis` (`idAsset`, `idAction`, `thesis`). List them
    with `GET /list/agent_theses` and remove a pending one with `PUT /operation/delete/agent_thesis`.
-2. Thursday night the runner processes the 5 oldest.
+2. Thursday night the runner processes the 10 oldest.
 3. Review: `GET /list/agent_runs` (each agent attempt, created condition ids and trigger id), then
    `GET /list/triggers?tagStatus=STATUS-PENDING-FOR-APPROVE`, then `PUT /operation/review/trigger`
-   and `PUT /operation/review/condition` with `decision` `APPROVE` or `REJECT`. Approving a trigger
+   and `PUT /operation/review/condition` with `decision` `APPROVE` or `REJECT` (`REJECT` requires a
+   `comment`: it is stored in the run's `reviews` so the agents do not propose the same again). Approving a trigger
    also approves its pending conditions. Rejected records stay with `STATUS-NOT-APPROVED` (not
    deleted); a condition used by a trigger can only be rejected after rejecting the trigger, and a
    trigger with a rejected condition can't be approved.

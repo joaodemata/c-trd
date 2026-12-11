@@ -393,6 +393,13 @@ func TestCreateAgentThesisFormatValidate(t *testing.T) {
 		{"tesis larga", func(b map[string]any) { b["thesis"] = strings.Repeat("a", 2001) }, "CC003"},
 		{"asset que no es ObjectID", func(b map[string]any) { b["idAsset"] = "BTC" }, "CC003"},
 		{"sin accion", func(b map[string]any) { delete(b, "idAction") }, "CC003"},
+		{"del agente", func(b map[string]any) {
+			b["rationale"] = "Los tipos reales bajaron 40pb en el mes segun FRED"
+			b["proposedBy"] = "MACROECONOMIST"
+		}, ""},
+		{"rationale corto", func(b map[string]any) { b["rationale"] = "porque si" }, "CC003"},
+		{"rationale largo", func(b map[string]any) { b["rationale"] = strings.Repeat("a", 4001) }, "CC003"},
+		{"rol desconocido", func(b map[string]any) { b["proposedBy"] = "CTO" }, "CC003"},
 	}
 
 	for _, tt := range tests {
@@ -470,6 +477,69 @@ func TestFinishAgentRunFormatValidate(t *testing.T) {
 	}
 }
 
+func TestCreateAgentProposalFormatValidate(t *testing.T) {
+	t.Parallel()
+
+	valid := func() map[string]any {
+		return map[string]any{
+			"tagType":    "PROPOSAL-CALLBACK",
+			"proposedBy": "CTO",
+			"title":      "Callback de spread de credito",
+			"rationale":  "El Condition Designer pidio un callback de spread HY en 3 corridas",
+			"payload":    map[string]any{"name": "CreditSpreadAbove", "threshold": "4.5"},
+			"evidence":   []string{"missingCallbacks de las corridas 12, 14 y 15"},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		edit         func(body map[string]any)
+		wantTracking string
+	}{
+		{"valida", func(map[string]any) {}, ""},
+		{"sin payload ni evidencia", func(b map[string]any) { delete(b, "payload"); delete(b, "evidence") }, ""},
+		{"retirar condicion", func(b map[string]any) {
+			b["tagType"] = "PROPOSAL-CONDITION-RETIRE"
+			b["idCondition"] = primitive.NewObjectID().Hex()
+		}, ""},
+		{"tipo desconocido", func(b map[string]any) { b["tagType"] = "PROPOSAL-THESIS" }, "CC003"},
+		{"rol desconocido", func(b map[string]any) { b["proposedBy"] = "PROGRAMMER" }, "CC003"},
+		{"sin titulo", func(b map[string]any) { delete(b, "title") }, "CC003"},
+		{"rationale corto", func(b map[string]any) { b["rationale"] = "porque si" }, "CC003"},
+		{"condicion invalida", func(b map[string]any) { b["idCondition"] = "RSI" }, "CC003"},
+		{"demasiada evidencia", func(b map[string]any) {
+			evidence := make([]string, 21)
+			for i := range evidence {
+				evidence[i] = "dato"
+			}
+			b["evidence"] = evidence
+		}, "CC003"},
+		{"evidencia vacia", func(b map[string]any) { b["evidence"] = []string{""} }, "CC003"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			body := valid()
+			tt.edit(body)
+			spy, tracking := runFormatValidate(t, fv.CreateAgentProposalFormatValidate, body)
+			if tracking != tt.wantTracking {
+				t.Fatalf("tracking = %q, se esperaba %q", tracking, tt.wantTracking)
+			}
+			if tt.name != "valida" {
+				return
+			}
+
+			// El payload se guarda tal cual, sin convertir los textos numericos
+			payload, errCtx := cmm.GetFromRequestContext[*fv.CreateAgentProposalFormat](spy.Request, "payload")
+			testutil.RequireEmptyError(t, errCtx)
+			if payload.Payload["threshold"] != "4.5" {
+				t.Errorf("payload = %v, se esperaba conservar el texto", payload.Payload)
+			}
+		})
+	}
+}
+
 func TestReviewFormatValidate(t *testing.T) {
 	t.Parallel()
 
@@ -480,9 +550,18 @@ func TestReviewFormatValidate(t *testing.T) {
 		wantTracking string
 	}{
 		{"aprobar condicion", fv.ReviewConditionFormatValidate, map[string]any{"idCondition": primitive.NewObjectID().Hex(), "decision": "APPROVE"}, ""},
-		{"rechazar trigger", fv.ReviewTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex(), "decision": "REJECT"}, ""},
+		{"rechazar trigger", fv.ReviewTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex(), "decision": "REJECT", "comment": "Duplica un trigger activo"}, ""},
+		{"rechazar trigger sin motivo", fv.ReviewTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex(), "decision": "REJECT"}, "CC003"},
 		{"decision desconocida", fv.ReviewTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex(), "decision": "PENDING"}, "CC003"},
 		{"sin condicion", fv.ReviewConditionFormatValidate, map[string]any{"decision": "APPROVE"}, "CC003"},
+		{"rechazar condicion sin motivo", fv.ReviewConditionFormatValidate, map[string]any{"idCondition": primitive.NewObjectID().Hex(), "decision": "REJECT"}, "CC003"},
+		{"rechazar condicion con motivo", fv.ReviewConditionFormatValidate, map[string]any{"idCondition": primitive.NewObjectID().Hex(), "decision": "REJECT", "comment": "Umbral demasiado bajo"}, ""},
+		{"aprobar trigger con comentario", fv.ReviewTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex(), "decision": "APPROVE", "comment": "Bien"}, ""},
+		{"comentario largo", fv.ReviewTriggerFormatValidate, map[string]any{"idTrigger": primitive.NewObjectID().Hex(), "decision": "REJECT", "comment": strings.Repeat("c", 2001)}, "CC003"},
+		{"aprobar propuesta", fv.ReviewAgentProposalFormatValidate, map[string]any{"idProposal": primitive.NewObjectID().Hex(), "decision": "APPROVE"}, ""},
+		{"rechazar propuesta sin motivo", fv.ReviewAgentProposalFormatValidate, map[string]any{"idProposal": primitive.NewObjectID().Hex(), "decision": "REJECT"}, "CC003"},
+		{"rechazar propuesta con motivo", fv.ReviewAgentProposalFormatValidate, map[string]any{"idProposal": primitive.NewObjectID().Hex(), "decision": "REJECT", "comment": "Ya lo cubre otro trigger"}, ""},
+		{"propuesta sin id", fv.ReviewAgentProposalFormatValidate, map[string]any{"decision": "APPROVE"}, "CC003"},
 		{"borrar tesis", fv.DeleteAgentThesisFormatValidate, map[string]any{"idThesis": primitive.NewObjectID().Hex()}, ""},
 		{"borrar tesis sin id", fv.DeleteAgentThesisFormatValidate, map[string]any{}, "CC003"},
 		{"eliminar condicion", fv.DeleteConditionFormatValidate, map[string]any{"idCondition": primitive.NewObjectID().Hex()}, ""},
