@@ -21,8 +21,10 @@ webhook condition.
 You run unattended (no human in the loop, no tools). Everything you need is in the JSON input. Answer
 with the JSON object only.
 
-- `thesis`: idAsset, tagAsset, asset, idAction, tagAction (BUY/SELL) and the free-text `thesis`
-  (idea, horizon, context)
+- `thesis`: idAsset, tagAsset, asset, idAction, tagAction and the free-text `thesis` (idea, horizon,
+  context).
+  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA, HEDGING. Short actions (sell): SELL,
+  SHORT, PUT, TO-THE-HELL
 - `existingConditions`: every condition in c-trd (idCondition, tag, name, description, nameProvider,
   tagTypeCondition, isWebhookOnly, idApi, callbackFunction, parametersCallback, intervalSeconds, tagStatus;
   `STATUS-PENDING-FOR-APPROVE` means created by an agent and not reviewed yet, it can still be reused;
@@ -75,7 +77,7 @@ with the JSON object only.
    (e.g. FearAndGreedFear + FearAndGreedGreed, BtcDominanceAbove 60 + BtcDominanceBelow 55,
    DXY above and below the same moving average).
 14. Every condition has a `rationale` (why it raises the odds for THIS thesis) and a `directionCheck`:
-   `SUPPORTS_ACTION` or `RISK_FILTER`. A BUY thesis should not require euphoria (Extreme Greed).
+   `SUPPORTS_ACTION` or `RISK_FILTER`. A long thesis should not require euphoria (Extreme Greed).
 15. Tags are unique, uppercase with dashes (e.g. `FNG-BELOW-25`). Names and descriptions in Spanish,
    short, matching the style of the existing conditions.
 16. If the thesis needs non-price data no registered callback covers and TradingView cannot compute

@@ -21,7 +21,23 @@ const (
 	PromptPineAuthor        = "03_pine_author"
 	// Pine Author en modo condicion: escribe el Pine de una condicion de webhook
 	PromptPineConditionAuthor = "03b_pine_condition_author"
+
+	// Empresa de agentes (fase 0): los tres analistas comparten el schema 05_analyst
+	PromptMacroeconomist   = "05_macroeconomist"
+	PromptTrendAnalyst     = "06_trend_analyst"
+	PromptFinancialAnalyst = "07_financial_analyst"
+	PromptCeo              = "08_ceo"
+	// Guia del snapshot y reglas comunes que va antes de cada prompt de la empresa
+	promptCompanyContext = "00_company_context"
+	schemaAnalyst        = "05_analyst"
 )
+
+// promptSchemas schema de los prompts que no usan uno con su mismo nombre
+var promptSchemas = map[string]string{
+	PromptMacroeconomist:   schemaAnalyst,
+	PromptTrendAnalyst:     schemaAnalyst,
+	PromptFinancialAnalyst: schemaAnalyst,
+}
 
 // LoadPrompt retorna el system prompt de un agente con su JSON schema al final, para que sepa el formato exacto
 func LoadPrompt(name string) (string, *cmm.ErrorHandler) {
@@ -29,11 +45,29 @@ func LoadPrompt(name string) (string, *cmm.ErrorHandler) {
 	if err != nil {
 		return "", cmm.NewErrorHandler(err, fmt.Sprintf("No existe el prompt %s", name), cmm.LevelFatal, "AGOUTE001")
 	}
-	schema, err := promptFiles.ReadFile("schemas/" + name + ".schema.json")
-	if err != nil {
-		return "", cmm.NewErrorHandler(err, fmt.Sprintf("No existe el schema %s", name), cmm.LevelFatal, "AGOUTE006")
+	schemaName := name
+	if shared, ok := promptSchemas[name]; ok {
+		schemaName = shared
 	}
-	return fmt.Sprintf("%s\n\n## JSON schema of your answer (schemas/%s.schema.json)\n\n```json\n%s\n```\n", prompt, name, schema), cmm.NewEmptyErrorHandler()
+	schema, err := promptFiles.ReadFile("schemas/" + schemaName + ".schema.json")
+	if err != nil {
+		return "", cmm.NewErrorHandler(err, fmt.Sprintf("No existe el schema %s", schemaName), cmm.LevelFatal, "AGOUTE006")
+	}
+	return fmt.Sprintf("%s\n\n## JSON schema of your answer (schemas/%s.schema.json)\n\n```json\n%s\n```\n", prompt, schemaName, schema), cmm.NewEmptyErrorHandler()
+}
+
+// LoadCompanyPrompt system prompt de un agente de la empresa: la guia comun (snapshot, acciones, evidencia y
+// seguridad) seguida del prompt del rol y su schema
+func LoadCompanyPrompt(name string) (string, *cmm.ErrorHandler) {
+	context, err := promptFiles.ReadFile("prompts/" + promptCompanyContext + ".md")
+	if err != nil {
+		return "", cmm.NewErrorHandler(err, "No existe la guia comun de la empresa de agentes", cmm.LevelFatal, "AGOUTE007")
+	}
+	prompt, errPrompt := LoadPrompt(name)
+	if !errPrompt.IsEmtpy() {
+		return "", errPrompt
+	}
+	return string(context) + "\n\n" + prompt, cmm.NewEmptyErrorHandler()
 }
 
 // ExtractJSONObject toma el objeto JSON de la respuesta del agente aunque venga dentro de ``` o con texto alrededor
