@@ -30,6 +30,10 @@ func listRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Get("/list/agent_theses", c.ListAgentThesesController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentThesesFormatValidate)
 	api.Get("/list/agent_proposals", c.ListAgentProposalsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentProposalsFormatValidate)
 	api.Get("/list/agent_runs", c.ListAgentRunsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentRunsFormatValidate)
+	// Snapshot de la empresa de agentes: resumenes compactos para el prompt (el usuario agente no ve los listados completos)
+	api.Get("/list/agent_signals", c.ListAgentSignalsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...), fv.AgentSnapshotFormatValidate)
+	api.Get("/list/agent_performance", c.ListAgentPerformanceController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...), fv.AgentSnapshotFormatValidate)
+	api.Get("/list/agent_history", c.ListAgentHistoryController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...), fv.AgentSnapshotFormatValidate)
 	// Usuarios del sistema (super usuario): startDate y endDate por fecha de creacion, tagPrivilege opcional
 	api.Get("/list/users", c.ListUsersController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListUsersFormatValidate)
 	// Portfolios del usuario de la sesion y las transacciones de uno de ellos (startDate y endDate por fecha de ejecucion)

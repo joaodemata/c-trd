@@ -628,3 +628,108 @@ func ListNotificationsController() http.HandlerFunc {
 		res.Send(http.StatusOK, "SUCCESS", "Listado de notificaciones.", "CLIS018", map[string]any{"notifications": notifications, "page": total})
 	}
 }
+
+// ListAgentSignalsController estado reciente de cada condicion que evalua el cron (ultimo valor, hace 7 y 30 dias,
+// rango, racha y % cumplido) en los ultimos days dias. Lo lee el snapshot de la empresa de agentes
+func ListAgentSignalsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.AgentSnapshotFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE035", nil, err)
+			return
+		}
+
+		now := time.Now().UTC()
+		since := now.AddDate(0, 0, -payload.Days)
+
+		conditions, err := services.GetAgentSignalConditionsService()
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		idConditions := make([]primitive.ObjectID, 0, len(conditions))
+		for idCondition := range conditions {
+			idConditions = append(idConditions, idCondition)
+		}
+
+		days, err := services.GetAgentSignalDaysService(idConditions, since)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		signals := models.NewAgentSignalSummaries(conditions, days, now)
+		res.Send(http.StatusOK, "SUCCESS", "Señales de las condiciones.", "CLIS020", map[string]any{"signals": signals, "since": since})
+	}
+}
+
+// ListAgentPerformanceController rendimiento de cada trigger: oportunidades cerradas en los ultimos days dias y su
+// ultimo backtest exitoso. Lo lee el snapshot de la empresa de agentes
+func ListAgentPerformanceController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.AgentSnapshotFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE036", nil, err)
+			return
+		}
+
+		since := time.Now().UTC().AddDate(0, 0, -payload.Days)
+
+		outcomes, err := services.GetAgentOpportunityOutcomesService(since)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		backtests, err := services.GetAgentLatestBacktestsService()
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		performance := models.NewAgentTriggerPerformances(outcomes, backtests)
+		res.Send(http.StatusOK, "SUCCESS", "Rendimiento de los triggers.", "CLIS021", map[string]any{"performance": performance, "since": since})
+	}
+}
+
+// ListAgentHistoryController tesis, corridas (con las revisiones) y propuestas de los ultimos days dias, mas las que
+// siguen pendientes. Lo lee el snapshot de la empresa de agentes para no repetir lo que ya se rechazo
+func ListAgentHistoryController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.AgentSnapshotFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE037", nil, err)
+			return
+		}
+
+		since := time.Now().UTC().AddDate(0, 0, -payload.Days)
+
+		theses, err := services.GetAgentHistoryThesesService(since)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		runs, err := services.GetAgentHistoryRunsService(since)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		proposals, err := services.GetAgentHistoryProposalsService(since)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		history := models.NewAgentHistory(theses, runs, proposals)
+		res.Send(http.StatusOK, "SUCCESS", "Historial de la empresa de agentes.", "CLIS022", map[string]any{"history": history, "since": since})
+	}
+}

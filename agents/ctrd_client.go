@@ -177,6 +177,43 @@ func (c *CtrdClient) ListConditions(ctx context.Context) ([]models.ConditionsMod
 	return listAll[models.ConditionsModelType](ctx, c, "/list/conditions", "conditions")
 }
 
+// ListAssets todos los assets
+func (c *CtrdClient) ListAssets(ctx context.Context) ([]models.AssetsModelType, *cmm.ErrorHandler) {
+	return listAll[models.AssetsModelType](ctx, c, "/list/assets", "assets")
+}
+
+// ListActiveTriggers triggers activos (el listado sin tagStatus solo trae los STATUS-ACTIVE)
+func (c *CtrdClient) ListActiveTriggers(ctx context.Context) ([]models.TriggersModelType, *cmm.ErrorHandler) {
+	return listAll[models.TriggersModelType](ctx, c, "/list/triggers", "triggers")
+}
+
+// ListAgentSignals estado reciente de las condiciones que evalua el cron en los ultimos days dias
+func (c *CtrdClient) ListAgentSignals(ctx context.Context, days int) ([]models.AgentSignalSummary, *cmm.ErrorHandler) {
+	var data struct {
+		Signals []models.AgentSignalSummary `json:"signals"`
+	}
+	err := c.do(ctx, http.MethodGet, "/list/agent_signals", url.Values{"days": {strconv.Itoa(days)}}, nil, &data)
+	return data.Signals, err
+}
+
+// ListAgentPerformance rendimiento de los triggers (oportunidades cerradas en los ultimos days dias y ultimo backtest)
+func (c *CtrdClient) ListAgentPerformance(ctx context.Context, days int) ([]models.AgentTriggerPerformance, *cmm.ErrorHandler) {
+	var data struct {
+		Performance []models.AgentTriggerPerformance `json:"performance"`
+	}
+	err := c.do(ctx, http.MethodGet, "/list/agent_performance", url.Values{"days": {strconv.Itoa(days)}}, nil, &data)
+	return data.Performance, err
+}
+
+// ListAgentHistory tesis, corridas y propuestas de los ultimos days dias y las que siguen pendientes
+func (c *CtrdClient) ListAgentHistory(ctx context.Context, days int) (models.AgentHistory, *cmm.ErrorHandler) {
+	var data struct {
+		History models.AgentHistory `json:"history"`
+	}
+	err := c.do(ctx, http.MethodGet, "/list/agent_history", url.Values{"days": {strconv.Itoa(days)}}, nil, &data)
+	return data.History, err
+}
+
 // ListApis todas las APIs activas
 func (c *CtrdClient) ListApis(ctx context.Context) ([]models.ApisModelType, *cmm.ErrorHandler) {
 	return listAll[models.ApisModelType](ctx, c, "/list/apis", "apis")

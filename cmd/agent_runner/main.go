@@ -10,10 +10,15 @@
 //	CTRD_AGENT_CLAUDE_BIN    opcional, por defecto "claude"
 //	CTRD_AGENT_MODEL         opcional, modelo de claude -p (vacio usa el del plan)
 //	CTRD_AGENT_MAX_ATTEMPTS  opcional, intentos por agente, por defecto 3
+//
+// Con -snapshot-only solo arma el snapshot de la empresa de agentes, lo imprime en JSON por la salida estandar y
+// termina sin tocar la cola de tesis ni llamar a Claude (sirve para revisar que datos veran los agentes)
 package main
 
 import (
 	"context"
+	"encoding/json"
+	"flag"
 	"log"
 	"os"
 	"strconv"
@@ -23,6 +28,9 @@ import (
 )
 
 func main() {
+	snapshotOnly := flag.Bool("snapshot-only", false, "imprime el snapshot de la empresa de agentes y termina")
+	flag.Parse()
+
 	apiURL := os.Getenv("CTRD_AGENT_API_URL")
 	password := os.Getenv("CTRD_AGENT_PASSWORD")
 	if apiURL == "" || password == "" {
@@ -45,6 +53,11 @@ func main() {
 		log.Fatalf("[AGENTS] Login de %s fallo: %s", username, err.Message)
 	}
 
+	if *snapshotOnly {
+		printSnapshot(ctx, client)
+		return
+	}
+
 	runner := agents.Runner{
 		Client:      client,
 		LLM:         agents.ClaudeCLI{Bin: envOrDefault("CTRD_AGENT_CLAUDE_BIN", "claude"), Model: os.Getenv("CTRD_AGENT_MODEL")},
@@ -59,6 +72,24 @@ func main() {
 		log.Fatalf("[AGENTS] Corrida detenida (%s): %s", err.TrackingCode, err.Message)
 	}
 	log.Println("[AGENTS] Corrida terminada")
+}
+
+// printSnapshot arma el snapshot, lo imprime en JSON y cierra la sesion
+func printSnapshot(ctx context.Context, client *agents.CtrdClient) {
+	snapshot, err := agents.BuildSnapshot(ctx, client, time.Now().UTC())
+	if errLogout := client.Logout(context.Background()); !errLogout.IsEmtpy() {
+		log.Printf("[AGENTS] Logout fallo: %s", errLogout.Message)
+	}
+	if !err.IsEmtpy() {
+		log.Fatalf("[AGENTS] No se pudo armar el snapshot (%s): %s", err.TrackingCode, err.Message)
+	}
+
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	if errEncode := encoder.Encode(snapshot); errEncode != nil {
+		log.Fatalf("[AGENTS] No se pudo imprimir el snapshot: %v", errEncode)
+	}
+	log.Printf("[AGENTS] Snapshot: %d señales, %d triggers con rendimiento, recortado: %v", len(snapshot.Signals), len(snapshot.Performance), snapshot.Truncated)
 }
 
 func envOrDefault(name string, fallback string) string {

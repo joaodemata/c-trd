@@ -18,6 +18,9 @@ var (
 // Privilegios que pueden usar el portfolio: el agente no tiene portfolio
 var portfolioPrivileges = []string{cmm.UserPrivilegeSuperUser.Tag, cmm.UserPrivilegeGenericUser.Tag}
 
+// Privilegios que leen el snapshot de la empresa de agentes (el usuario agente y el super usuario para revisarlo)
+var agentSnapshotPrivileges = []string{cmm.UserPrivilegeAgent.Tag, cmm.UserPrivilegeSuperUser.Tag}
+
 // Call and group all the routes
 func SetupRouter(server *http.ServeMux, hub *cmm.Hub) *http.ServeMux {
 	// Instance for websocket

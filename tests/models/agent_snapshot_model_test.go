@@ -1,0 +1,267 @@
+package models_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	cmm "c_trd/common"
+	"c_trd/models"
+
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
+
+var snapshotNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+// signalDay dia con una lectura correcta: value medido el dia daysAgo (as_of del proveedor ese mismo dia)
+func signalDay(idCondition primitive.ObjectID, daysAgo int, value float64, accepted bool) models.AgentSignalDay {
+	day := snapshotNow.AddDate(0, 0, -daysAgo).Truncate(24 * time.Hour)
+	executedAt := day.Add(10 * time.Hour)
+	asOf := day
+	acceptedCount := 0
+	if accepted {
+		acceptedCount = 1
+	}
+	return models.AgentSignalDay{
+		IDCondition: idCondition, Day: day, Evaluations: 1, AcceptedCount: acceptedCount,
+		LastExecutedAt: executedAt, LastEvaluated: true,
+		LastReading: &models.AgentSignalReading{ExecutedAt: executedAt, Value: value, AsOf: &asOf, Accepted: accepted},
+	}
+}
+
+func requireFloat(t *testing.T, name string, got *float64, want float64) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s = nil, se esperaba %v", name, want)
+	}
+	if *got != want {
+		t.Errorf("%s = %v, se esperaba %v", name, *got, want)
+	}
+}
+
+func TestNewAgentSignalSummary(t *testing.T) {
+	t.Parallel()
+
+	id := primitive.NewObjectID()
+	// Desordenados a proposito: el constructor ordena por dia
+	days := []models.AgentSignalDay{
+		signalDay(id, 1, 30, true),
+		signalDay(id, 31, 10, false),
+		signalDay(id, 8, 20, false),
+		signalDay(id, 2, 25, true),
+		signalDay(id, 3, 15, false),
+	}
+	// Hoy: dos evaluaciones, la ultima fallo; la lectura correcta del dia sigue siendo la de hoy
+	today := signalDay(id, 0, 40, true)
+	today.Evaluations = 2
+	today.Failures = 1
+	today.LastEvaluated = false
+	code := "PRHTTPE003"
+	today.LastErrorTrackingCode = &code
+	days = append(days, today)
+
+	summary := models.NewAgentSignalSummary(id, "FNG-BELOW-25", days, snapshotNow)
+
+	if summary.IDCondition != id.Hex() || summary.TagCondition != "FNG-BELOW-25" {
+		t.Errorf("condicion = %s %s", summary.IDCondition, summary.TagCondition)
+	}
+	requireFloat(t, "value", summary.Value, 40)
+	requireFloat(t, "value7d", summary.Value7d, 20)
+	requireFloat(t, "value30d", summary.Value30d, 10)
+	requireFloat(t, "min", summary.Min, 10)
+	requireFloat(t, "max", summary.Max, 40)
+	if !summary.Accepted {
+		t.Error("accepted = false, la ultima lectura se cumplio")
+	}
+	// Racha: hoy, ayer y antier se cumplieron; hace 3 dias no
+	if want := snapshotNow.AddDate(0, 0, -2).Truncate(24 * time.Hour).Add(10 * time.Hour); summary.StateSince == nil || !summary.StateSince.Equal(want) {
+		t.Errorf("stateSince = %v, se esperaba %v", summary.StateSince, want)
+	}
+	// 6 lecturas correctas de 7 evaluaciones, 3 cumplidas
+	if summary.Evaluations != 7 || summary.Failures != 1 {
+		t.Errorf("evaluaciones = %d fallas = %d", summary.Evaluations, summary.Failures)
+	}
+	requireFloat(t, "acceptedPct", summary.AcceptedPct, 50)
+	if summary.LastErrorCode == nil || *summary.LastErrorCode != code {
+		t.Errorf("lastErrorCode = %v, se esperaba %s", summary.LastErrorCode, code)
+	}
+}
+
+func TestNewAgentSignalSummaryUsesProviderDate(t *testing.T) {
+	t.Parallel()
+
+	// Serie mensual: el cron la lee hoy pero el dato es de hace 40 dias, asi que ya es el valor de hace 7 y 30 dias
+	id := primitive.NewObjectID()
+	day := signalDay(id, 0, 4.33, false)
+	asOf := snapshotNow.AddDate(0, 0, -40)
+	day.LastReading.AsOf = &asOf
+
+	summary := models.NewAgentSignalSummary(id, "FED-FUNDS", []models.AgentSignalDay{day}, snapshotNow)
+
+	if summary.AsOf == nil || !summary.AsOf.Equal(asOf) {
+		t.Errorf("asOf = %v, se esperaba la fecha del proveedor %v", summary.AsOf, asOf)
+	}
+	requireFloat(t, "value7d", summary.Value7d, 4.33)
+	requireFloat(t, "value30d", summary.Value30d, 4.33)
+	if summary.LastErrorCode != nil {
+		t.Errorf("lastErrorCode = %v, la ultima evaluacion fue correcta", *summary.LastErrorCode)
+	}
+}
+
+func TestNewAgentSignalSummaryWithoutReadings(t *testing.T) {
+	t.Parallel()
+
+	id := primitive.NewObjectID()
+	code := "PRHTTPE001"
+	failed := models.AgentSignalDay{
+		IDCondition: id, Day: snapshotNow.Truncate(24 * time.Hour), Evaluations: 3, Failures: 3,
+		LastExecutedAt: snapshotNow, LastErrorTrackingCode: &code,
+	}
+
+	empty := models.NewAgentSignalSummary(id, "SIN-DATOS", nil, snapshotNow)
+	if empty.Value != nil || empty.AcceptedPct != nil || empty.LastExecutedAt != nil || empty.StateSince != nil {
+		t.Errorf("sin evaluaciones = %+v, se esperaban nulls", empty)
+	}
+
+	onlyFailures := models.NewAgentSignalSummary(id, "FALLA", []models.AgentSignalDay{failed}, snapshotNow)
+	if onlyFailures.Value != nil || onlyFailures.AcceptedPct != nil {
+		t.Errorf("solo fallas: value = %v acceptedPct = %v, se esperaban nulls", onlyFailures.Value, onlyFailures.AcceptedPct)
+	}
+	if onlyFailures.Failures != 3 || onlyFailures.LastErrorCode == nil || *onlyFailures.LastErrorCode != code {
+		t.Errorf("solo fallas: failures = %d lastErrorCode = %v", onlyFailures.Failures, onlyFailures.LastErrorCode)
+	}
+}
+
+func TestNewAgentSignalSummaries(t *testing.T) {
+	t.Parallel()
+
+	idB, idA, idNone := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+	conditions := map[primitive.ObjectID]string{idB: "B-TAG", idA: "A-TAG", idNone: "C-TAG"}
+	days := []models.AgentSignalDay{signalDay(idA, 1, 1, true), signalDay(idB, 1, 2, false), signalDay(idA, 0, 3, true)}
+
+	summaries := models.NewAgentSignalSummaries(conditions, days, snapshotNow)
+
+	if len(summaries) != 3 {
+		t.Fatalf("len = %d, se esperaban 3 (tambien la condicion sin evaluaciones)", len(summaries))
+	}
+	for i, tag := range []string{"A-TAG", "B-TAG", "C-TAG"} {
+		if summaries[i].TagCondition != tag {
+			t.Errorf("summaries[%d] = %s, se esperaba %s", i, summaries[i].TagCondition, tag)
+		}
+	}
+	requireFloat(t, "A value", summaries[0].Value, 3)
+	if summaries[0].Evaluations != 2 || summaries[2].Evaluations != 0 {
+		t.Errorf("evaluaciones A = %d C = %d", summaries[0].Evaluations, summaries[2].Evaluations)
+	}
+}
+
+func price(value float64) *float64 { return &value }
+
+func TestNewAgentTriggerPerformances(t *testing.T) {
+	t.Parallel()
+
+	buy, sell, backtestOnly := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+	reason := "CANCEL-INVALIDATED"
+	outcomes := []models.AgentOpportunityOutcome{
+		// BUY: +10% y -5% -> promedio 2.5
+		{IDTrigger: buy, TagTrigger: "BTC-BUY", TagAsset: "BTC", TagAction: cmm.ActionTagBuy, TagStatus: cmm.OpportunityStatusFinished.Tag, PriceActiveOpportunity: price(100), PriceAchieved: price(110)},
+		{IDTrigger: buy, TagTrigger: "BTC-BUY", TagAsset: "BTC", TagAction: cmm.ActionTagBuy, TagStatus: cmm.OpportunityStatusCanceled.Tag, PriceActiveOpportunity: price(100), PriceAchieved: price(95), TagCancelReason: &reason},
+		// Expirada sin activarse: cuenta pero no tiene resultado
+		{IDTrigger: buy, TagTrigger: "BTC-BUY", TagAsset: "BTC", TagAction: cmm.ActionTagBuy, TagStatus: cmm.OpportunityStatusExpired.Tag},
+		// SELL: el precio baja 20% -> +20%
+		{IDTrigger: sell, TagTrigger: "ETH-SELL", TagAsset: "ETH", TagAction: cmm.ActionTagSell, TagStatus: cmm.OpportunityStatusFinished.Tag, PriceActiveOpportunity: price(50), PriceAchieved: price(40)},
+	}
+	hitRate := 0.4
+	finishedAt := snapshotNow.AddDate(0, 0, -3)
+	backtests := []models.AgentBacktestRow{
+		{IDTrigger: sell, TagTrigger: "ETH-SELL", TagCandlestickTimeframe: "1-DAY", FinishedAt: &finishedAt,
+			Results: &models.BacktestResults{TriggerOnly: models.BacktestMetrics{TradeCount: 25, HitRate: &hitRate}, WithConditions: models.BacktestMetrics{TradeCount: 10}}},
+		{IDTrigger: backtestOnly, TagTrigger: "SOL-BUY", TagAsset: "SOL", TagAction: cmm.ActionTagBuy,
+			Results: &models.BacktestResults{TriggerOnly: models.BacktestMetrics{TradeCount: 5}}},
+		// Sin resultados: se ignora
+		{IDTrigger: primitive.NewObjectID(), TagTrigger: "SIN-RESULTADOS"},
+	}
+
+	performances := models.NewAgentTriggerPerformances(outcomes, backtests)
+
+	if len(performances) != 3 {
+		t.Fatalf("len = %d, se esperaban 3: %+v", len(performances), performances)
+	}
+	for i, tag := range []string{"BTC-BUY", "ETH-SELL", "SOL-BUY"} {
+		if performances[i].TagTrigger != tag {
+			t.Errorf("performances[%d] = %s, se esperaba %s (mas oportunidades primero)", i, performances[i].TagTrigger, tag)
+		}
+	}
+
+	btc := performances[0]
+	if btc.Opportunities != (models.AgentOpportunityCounts{Finished: 1, Expired: 1, Canceled: 1}) {
+		t.Errorf("oportunidades BTC = %+v", btc.Opportunities)
+	}
+	if btc.Wins != 1 || btc.Losses != 1 || btc.CancelReasons[reason] != 1 || btc.Backtest != nil {
+		t.Errorf("BTC = %+v", btc)
+	}
+	requireFloat(t, "BTC avgReturnPct", btc.AvgReturnPct, 2.5)
+
+	eth := performances[1]
+	requireFloat(t, "ETH avgReturnPct", eth.AvgReturnPct, 20)
+	if eth.Backtest == nil || eth.Backtest.Timeframe != "1-DAY" || eth.Backtest.TriggerOnly.TradeCount != 25 || eth.Backtest.WithConditions.TradeCount != 10 {
+		t.Fatalf("backtest ETH = %+v", eth.Backtest)
+	}
+	requireFloat(t, "ETH hitRate", eth.Backtest.TriggerOnly.HitRate, 0.4)
+
+	sol := performances[2]
+	if sol.AvgReturnPct != nil || sol.Backtest == nil || sol.TagAsset != "SOL" || sol.CancelReasons == nil {
+		t.Errorf("SOL (solo backtest) = %+v", sol)
+	}
+}
+
+func TestNewAgentHistory(t *testing.T) {
+	t.Parallel()
+
+	idTrigger := primitive.NewObjectID()
+	idCondition := primitive.NewObjectID()
+	runError := strings.Repeat("e", models.AgentSnapshotErrorMax+50)
+	comment := strings.Repeat("ñ", models.AgentSnapshotTextMax+1)
+
+	thesis := models.AgentThesesModelType{ID: primitive.NewObjectID(), Thesis: "BTC en miedo extremo", Rationale: strings.Repeat("á", 700), ProposedBy: "MACRO", TagStatus: cmm.AgentThesisStatusPending.Tag}
+	thesis.TagTypePrivilege = cmm.UserPrivilegeAgent.Tag
+	run := models.AgentRunsModelType{
+		ID: primitive.NewObjectID(), IDThesis: thesis.ID, TagStatus: cmm.AgentRunStatusSuccess.Tag, Error: &runError,
+		IDConditions: []primitive.ObjectID{idCondition}, IDTrigger: &idTrigger,
+		Reviews: []models.AgentRunReview{{Entity: models.AgentRunReviewEntityTrigger, IDEntity: idTrigger, Decision: "REJECT", Comment: comment}},
+	}
+	proposal := models.AgentProposalsModelType{ID: primitive.NewObjectID(), TagType: cmm.AgentProposalTypeConditionRetire.Tag, Title: "Retirar", IDCondition: &idCondition, ReviewComment: &comment}
+
+	history := models.NewAgentHistory([]models.AgentThesesModelType{thesis}, []models.AgentRunsModelType{run}, []models.AgentProposalsModelType{proposal})
+
+	gotThesis := history.Theses[0]
+	if gotThesis.Origin != cmm.UserPrivilegeAgent.Tag || gotThesis.Thesis != thesis.Thesis {
+		t.Errorf("tesis = %+v", gotThesis)
+	}
+	// Corte por caracteres: 600 tildes + "..."
+	if want := strings.Repeat("á", models.AgentSnapshotTextMax) + "..."; gotThesis.Rationale != want {
+		t.Errorf("rationale con %d runas, se esperaban %d", len([]rune(gotThesis.Rationale)), len([]rune(want)))
+	}
+
+	gotRun := history.Runs[0]
+	if gotRun.IDTrigger == nil || *gotRun.IDTrigger != idTrigger.Hex() || len(gotRun.IDConditions) != 1 || gotRun.IDConditions[0] != idCondition.Hex() {
+		t.Errorf("corrida = %+v", gotRun)
+	}
+	if gotRun.Error == nil || len([]rune(*gotRun.Error)) != models.AgentSnapshotErrorMax+3 {
+		t.Errorf("error de la corrida sin recortar a %d", models.AgentSnapshotErrorMax)
+	}
+	if len(gotRun.Reviews) != 1 || gotRun.Reviews[0].Decision != "REJECT" || gotRun.Reviews[0].IDEntity != idTrigger.Hex() || !strings.HasSuffix(gotRun.Reviews[0].Comment, "...") {
+		t.Errorf("revisiones = %+v", gotRun.Reviews)
+	}
+
+	gotProposal := history.Proposals[0]
+	if gotProposal.IDCondition == nil || *gotProposal.IDCondition != idCondition.Hex() || gotProposal.ReviewComment == nil || !strings.HasSuffix(*gotProposal.ReviewComment, "...") {
+		t.Errorf("propuesta = %+v", gotProposal)
+	}
+
+	// Sin trigger ni error ni revisiones: nulls y listas vacias (no null en el JSON)
+	empty := models.NewAgentHistory(nil, []models.AgentRunsModelType{{ID: primitive.NewObjectID()}}, nil)
+	if empty.Theses == nil || empty.Proposals == nil || empty.Runs[0].IDTrigger != nil || empty.Runs[0].Error != nil || empty.Runs[0].Reviews == nil || empty.Runs[0].IDConditions == nil {
+		t.Errorf("historial vacio = %+v", empty)
+	}
+}
