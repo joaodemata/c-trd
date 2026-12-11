@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AnalystOutput",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["role", "summary", "ideas"],
+  "properties": {
+    "role": { "type": "string", "enum": ["MACROECONOMIST", "TREND_ANALYST", "FINANCIAL_ANALYST"] },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 1500 },
+    "ideas": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "title", "tagAsset", "tagAction", "idCondition", "thesis", "rationale", "evidence",
+                     "payload", "confidence"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["THESIS", "PROPOSAL-ASSET", "PROPOSAL-CONDITION-ADJUST", "PROPOSAL-CONDITION-RETIRE",
+                     "PROPOSAL-CALLBACK", "PROPOSAL-FEATURE"]
+          },
+          "title": { "type": "string", "minLength": 5, "maxLength": 200 },
+          "tagAsset": { "type": "string", "description": "THESIS: tag of an existing asset. Otherwise \"\"" },
+          "tagAction": {
+            "type": "string",
+            "enum": ["", "BUY", "CALL", "ACCUMULATION", "TO-THE-MOON", "DCA", "HEDGING", "SELL", "SHORT", "PUT", "TO-THE-HELL"],
+            "description": "THESIS only. Otherwise \"\""
+          },
+          "idCondition": {
+            "type": "string",
+            "pattern": "^([a-f0-9]{24})?$",
+            "description": "PROPOSAL-CONDITION-ADJUST and PROPOSAL-CONDITION-RETIRE only. Otherwise \"\""
+          },
+          "thesis": { "type": "string", "maxLength": 2000, "description": "THESIS only (20-2000 chars). Otherwise \"\"" },
+          "rationale": { "type": "string", "minLength": 20, "maxLength": 4000 },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source", "ref", "fact"],
+              "properties": {
+                "source": { "type": "string", "enum": ["SNAPSHOT", "WEB"] },
+                "ref": { "type": "string", "minLength": 1, "maxLength": 300, "description": "SNAPSHOT: <part>:<key>. WEB: https URL" },
+                "fact": { "type": "string", "minLength": 5, "maxLength": 500 }
+              }
+            }
+          },
+          "payload": { "type": "object", "description": "{} for THESIS and RETIRE; see the rules for the other kinds" },
+          "confidence": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] }
+        }
+      }
+    }
+  }
+}

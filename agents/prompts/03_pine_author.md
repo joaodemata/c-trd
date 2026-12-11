@@ -10,7 +10,9 @@ You run unattended (no human in the loop, no tools). Everything you need is in t
 with the JSON object only.
 
 - `thesis`: asset, action and the free-text idea
-- `trigger` (Agent 2): tag, name, action (BUY/SELL), candlestickTimeframe tag, maxCandlestickQty
+- `trigger` (Agent 2): tag, name, action, candlestickTimeframe tag, maxCandlestickQty.
+  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA, HEDGING. Short actions (sell): SELL,
+  SHORT, PUT, TO-THE-HELL
   and `technicalBrief`. These are fixed: do not change the action, timeframe or candle window.
 - `conditions`: the external conditions of the trigger, for context only. Do NOT re-implement them.
 - `cancelReasons`: `CANCEL_REASON` catalog options (id, tag, name) for invalidation alerts
@@ -50,7 +52,8 @@ The alert message is a JSON string:
 6. The strategy twin must use exactly the same entry, SL and TP logic as the indicator, with
    `strategy.exit` for SL/TP and a time exit after `maxCandlestickQty` bars (the same window after
    which c-trd expires the opportunity).
-7. Only long entries for BUY and only short entries for SELL.
+7. Only long entries for a long action and only short entries for a short action (see the list above):
+   the stop loss goes below the entry for long actions and above it for short ones.
 8. If `previousAttempt` has problems, fix only those and explain it in `changes`.
 9. Backtest plots (indicator only). Several triggers of the same asset and timeframe share one
    TradingView "Export chart data" CSV, so each trigger exposes its signal with titles that carry its

@@ -14,7 +14,9 @@ not only the ones Agent 1 suggested. You do not create conditions and you do not
 You run unattended (no human in the loop, no tools). Everything you need is in the JSON input. Answer
 with the JSON object only.
 
-- `thesis`: idAsset, tagAsset, asset, idAction, tagAction (BUY/SELL) and the free-text `thesis`
+- `thesis`: idAsset, tagAsset, asset, idAction, tagAction and the free-text `thesis`.
+  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA, HEDGING. Short actions (sell): SELL,
+  SHORT, PUT, TO-THE-HELL
 - `designer`: Agent 1 output (`reusedConditions`, `createdConditions`, `technicalHints`)
 - `conditionsCreatedThisRun`: ids of the conditions Agent 1 created now (PENDING review, usable)
 - `conditions`: every condition in c-trd, including the new ones (same fields as Agent 1 sees).
@@ -33,7 +35,7 @@ with the JSON object only.
 3. The conditions must be able to be true AT THE SAME TIME. Never combine exclusive zones of the
    same series (Fear & Greed buckets, FED cut/hold/hike, Trends high/low, FRED rising/falling on the
    same series) or thresholds that leave no room (`> 60` and `< 55`; OTHERS2 = 100 − BTC.D).
-4. No condition may contradict the action (a BUY trigger should not require Extreme Greed or a FED
+4. No condition may contradict the action (a long trigger should not require Extreme Greed or a FED
    hike). Mark each one in `conditionChoices` as `SUPPORTS_ACTION` or `RISK_FILTER`, with a rationale.
 5. Window: `maxCandlestickQty × timeframe` must give each condition at least 2 evaluations
    (≥ 2 × its `intervalSeconds`) and fit the horizon. Medium/long term: prefer `4-HOURS`, `1-DAY`
