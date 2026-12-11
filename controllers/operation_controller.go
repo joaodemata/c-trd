@@ -399,6 +399,7 @@ func CreateAgentThesisController() http.HandlerFunc {
 
 		thesis, err := models.NewAgentThesisModel(
 			payload.Thesis,
+			payload.Rationale, payload.ProposedBy,
 			asset.ID, asset.Tag, asset.Name,
 			action.ID, action.Tag, action.Name,
 			authSession.RecordOwnerData,
@@ -521,8 +522,15 @@ func ReviewConditionController() http.HandlerFunc {
 			return
 		}
 
+		now := time.Now().UTC()
+		review, err := models.NewAgentRunReview(models.AgentRunReviewEntityCondition, condition.ID, payload.Decision, payload.Comment, now)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
 		approve := payload.Decision == fv.ReviewDecisionApprove
-		err = services.ReviewConditionService(condition.ID, approve, time.Now().UTC())
+		err = services.ReviewConditionService(condition.ID, approve, review, now)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
 			return
@@ -556,8 +564,15 @@ func ReviewTriggerController() http.HandlerFunc {
 			idConditions = append(idConditions, condition.IDCondition)
 		}
 
+		now := time.Now().UTC()
+		review, err := models.NewAgentRunReview(models.AgentRunReviewEntityTrigger, trigger.ID, payload.Decision, payload.Comment, now)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
 		approve := payload.Decision == fv.ReviewDecisionApprove
-		err = services.ReviewTriggerService(trigger.ID, approve, idConditions, time.Now().UTC())
+		err = services.ReviewTriggerService(trigger.ID, approve, idConditions, review, now)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
 			return
@@ -565,6 +580,86 @@ func ReviewTriggerController() http.HandlerFunc {
 
 		data := map[string]any{"idTrigger": trigger.ID.Hex(), "decision": payload.Decision}
 		res.Send(http.StatusOK, "SUCCESS", "Trigger revisado", "COPR011", data)
+	}
+}
+
+// ---------- Propuestas de la empresa de agentes ----------
+
+// CreateAgentProposalController registra una propuesta del usuario agente pendiente de revision del super usuario
+func CreateAgentProposalController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.CreateAgentProposalFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		idCondition, err := cmm.GetFromRequestContext[*primitive.ObjectID](r, "proposalCondition")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		// El format validate ya limito tagType a los tipos del catalogo
+		proposalType := cmm.AgentProposalTypes[payload.TagType]
+
+		proposal, err := models.NewAgentProposalModel(
+			proposalType,
+			payload.ProposedBy, payload.Title, payload.Rationale,
+			payload.Payload,
+			payload.Evidence,
+			idCondition,
+			authSession.RecordOwnerData,
+		)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		idProposal, err := services.CreateAgentProposalService(proposal)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusCreated, "SUCCESS", "Propuesta registrada, pendiente de revision", "COPR025", map[string]any{"idProposal": idProposal})
+	}
+}
+
+// ReviewAgentProposalController aprueba o rechaza una propuesta pendiente. Aprobarla no ejecuta lo que propone
+func ReviewAgentProposalController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.ReviewAgentProposalFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		proposal, err := cmm.GetFromRequestContext[*models.AgentProposalsModelType](r, "proposal")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		approve := payload.Decision == fv.ReviewDecisionApprove
+		err = services.ReviewAgentProposalService(proposal.ID, approve, payload.Comment, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		data := map[string]any{"idProposal": proposal.ID.Hex(), "decision": payload.Decision}
+		res.Send(http.StatusOK, "SUCCESS", "Propuesta revisada", "COPR026", data)
 	}
 }
 

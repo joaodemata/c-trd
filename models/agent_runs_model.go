@@ -19,6 +19,22 @@ type AgentRunStep struct {
 	CreatedAt time.Time      `bson:"created_at" json:"createdAt"`
 }
 
+// Entidades que revisa el super usuario (AgentRunReview.Entity)
+const (
+	AgentRunReviewEntityCondition = "CONDITION"
+	AgentRunReviewEntityTrigger   = "TRIGGER"
+)
+
+// AgentRunReview revision del super usuario de una condicion o del trigger que creo la corrida. El comentario (obligatorio
+// al rechazar) es lo que lee la empresa de agentes para no volver a proponer lo mismo
+type AgentRunReview struct {
+	Entity     string             `bson:"entity" json:"entity" description:"CONDITION o TRIGGER"`
+	IDEntity   primitive.ObjectID `bson:"id_entity" json:"idEntity" description:"Id de la condicion o del trigger"`
+	Decision   string             `bson:"decision" json:"decision" description:"APPROVE o REJECT"`
+	Comment    string             `bson:"comment" json:"comment" description:"Motivo de la decision, obligatorio al rechazar"`
+	ReviewedAt time.Time          `bson:"reviewed_at" json:"reviewedAt"`
+}
+
 // AgentRunsModelType corrida de los agentes sobre una tesis. La crea el usuario agente al tomar la tesis y la cierra
 // al terminar; el super usuario la revisa junto con las condiciones y el trigger que quedaron pendientes
 type AgentRunsModelType struct {
@@ -43,6 +59,7 @@ type AgentRunsModelType struct {
 	Error        *string              `bson:"error" json:"error" description:"Razon por la que fallo, null si no fallo"`
 	StartedAt    time.Time            `bson:"started_at" json:"startedAt"`
 	FinishedAt   *time.Time           `bson:"finished_at" json:"finishedAt" description:"null mientras esta en ejecucion"`
+	Reviews      []AgentRunReview     `bson:"reviews" json:"reviews" description:"Revisiones del super usuario de lo que creo la corrida"`
 	// Usuario agente que la ejecuto
 	RecordOwnerData `bson:",inline"`
 
@@ -60,6 +77,17 @@ type AgentRunsModelType struct {
 var AgentRunsModel *mongo.Collection
 
 // CONSTRUCTORS
+
+// NewAgentRunReview crea la revision del super usuario de una condicion o un trigger de la corrida
+func NewAgentRunReview(entity string, idEntity primitive.ObjectID, decision, comment string, now time.Time) (AgentRunReview, *cmm.ErrorHandler) {
+	return AgentRunReview{
+		Entity:     entity,
+		IDEntity:   idEntity,
+		Decision:   decision,
+		Comment:    comment,
+		ReviewedAt: now,
+	}, cmm.NewEmptyErrorHandler()
+}
 
 // NewAgentRunModel crea la corrida en ejecucion de una tesis tomada por el usuario agente
 func NewAgentRunModel(thesis AgentThesesModelType, owner RecordOwnerData) (AgentRunsModelType, *cmm.ErrorHandler) {
@@ -84,6 +112,7 @@ func NewAgentRunModel(thesis AgentThesesModelType, owner RecordOwnerData) (Agent
 		Error:           nil,
 		StartedAt:       now,
 		FinishedAt:      nil,
+		Reviews:         []AgentRunReview{},
 		RecordOwnerData: owner,
 
 		// Auditoría
