@@ -68,6 +68,35 @@ var (
 	AgentRunStatusFailed     = CatalogStatus{ID: mustParseObjectId("6ae86ce704d146a72e6afe00"), Tag: "RUN-FAILED", Name: "Fallida"}
 )
 
+// AGENT_PROPOSAL_TYPE. Propuestas de la empresa de agentes que no son tesis: un asset nuevo, ajustar o retirar una
+// condicion, un callback o una feature del sistema. Se crean con scripts/create_agent_proposal_catalogs.js
+var (
+	AgentProposalTypeAsset           = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e57"), Tag: "PROPOSAL-ASSET", Name: "Asset nuevo"}
+	AgentProposalTypeConditionAdjust = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e58"), Tag: "PROPOSAL-CONDITION-ADJUST", Name: "Ajustar condicion"}
+	AgentProposalTypeConditionRetire = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e59"), Tag: "PROPOSAL-CONDITION-RETIRE", Name: "Retirar condicion"}
+	AgentProposalTypeCallback        = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e5a"), Tag: "PROPOSAL-CALLBACK", Name: "Callback nuevo"}
+	AgentProposalTypeFeature         = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e5b"), Tag: "PROPOSAL-FEATURE", Name: "Feature"}
+)
+
+// AgentProposalTypes tipos de propuesta por tag, para construir el modelo a partir del tag que envia el agente
+var AgentProposalTypes = map[string]CatalogStatus{
+	AgentProposalTypeAsset.Tag:           AgentProposalTypeAsset,
+	AgentProposalTypeConditionAdjust.Tag: AgentProposalTypeConditionAdjust,
+	AgentProposalTypeConditionRetire.Tag: AgentProposalTypeConditionRetire,
+	AgentProposalTypeCallback.Tag:        AgentProposalTypeCallback,
+	AgentProposalTypeFeature.Tag:         AgentProposalTypeFeature,
+}
+
+// AGENT_PROPOSAL_STATUS. La propuesta nace pendiente y el super usuario la aprueba o la rechaza (siempre con motivo).
+// Nada se implementa sin aprobacion; implementada se marca cuando el cambio ya esta hecho. Se crean con
+// scripts/create_agent_proposal_catalogs.js
+var (
+	AgentProposalStatusPending     = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e5c"), Tag: "PROPOSAL-PENDING", Name: "Pendiente"}
+	AgentProposalStatusApproved    = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e5d"), Tag: "PROPOSAL-APPROVED", Name: "Aprobada"}
+	AgentProposalStatusRejected    = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e5e"), Tag: "PROPOSAL-REJECTED", Name: "Rechazada"}
+	AgentProposalStatusImplemented = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e5f"), Tag: "PROPOSAL-IMPLEMENTED", Name: "Implementada"}
+)
+
 // BACKTEST_RUN_STATUS. Corrida de backtest de un trigger: la API la deja en cola y el binario cmd/backtester la toma,
 // la ejecuta y la cierra. Se crean con scripts/create_backtest_catalogs.js
 var (
@@ -114,10 +143,18 @@ var (
 
 // Agentes
 const (
-	// Tesis que toma cada corrida, las mas antiguas primero. El resto espera a la siguiente semana
-	AgentThesesPerRun = 5
+	// Tesis que toma cada corrida, las mas antiguas primero sin importar quien las creo. El resto espera a la siguiente semana
+	AgentThesesPerRun = 10
+	// Tesis que el usuario agente (la empresa de agentes) puede crear en AgentThesesQuotaWindow
+	AgentThesesPerWeekByAgent = 5
+	// Ventana del cupo de tesis del usuario agente
+	AgentThesesQuotaWindow = 7 * 24 * time.Hour
 	// Una tesis en PROCESSING por mas de este tiempo se considera abandonada (el runner fallo) y se vuelve a tomar
 	AgentThesisClaimTimeout = 12 * time.Hour
+	// Limites de los listados del snapshot de los agentes: oportunidades cerradas que se resumen y elementos de cada
+	// parte del historial (tesis, corridas y propuestas)
+	AgentSnapshotMaxOpportunities = 5000
+	AgentSnapshotMaxHistory       = 100
 	// Placeholder del codigo (pine_code) del trigger o de la condicion de webhook que se reemplaza por su id_webhook al guardarlo
 	CodeWebhookPlaceholder = "{{ID_WEBHOOK}}"
 )
@@ -150,21 +187,23 @@ var (
 
 // Valores de type_catalog en la coleccion catalogs
 const (
-	CatalogTypeGenericStatus      = "GENERIC_STATUS"
-	CatalogTypeOpportunityStatus  = "OPPORTUNITY_STATUS"
-	CatalogTypeAction             = "TYPE_ACTION"
-	CatalogTypeAsset              = "TYPE_ASSET"
-	CatalogTypeCandleStick        = "TYPE_CANDLE_STICK"
-	CatalogTypeCancelReason       = "CANCEL_REASON"
-	CatalogTypeCondition          = "TYPE_CONDITION"
-	CatalogTypeUserPrivileges     = "USER_PRIVILEGES"
-	CatalogTypeVisibility         = "TYPE_VISIBILITY"
-	CatalogTypeAgentThesisStatus  = "AGENT_THESIS_STATUS"
-	CatalogTypeAgentRunStatus     = "AGENT_RUN_STATUS"
-	CatalogTypeTransaction        = "TYPE_TRANSACTION"
-	CatalogTypeBacktestRunStatus  = "BACKTEST_RUN_STATUS"
-	CatalogTypeNotification       = "TYPE_NOTIFICATION"
-	CatalogTypeNotificationStatus = "NOTIFICATION_STATUS"
+	CatalogTypeGenericStatus       = "GENERIC_STATUS"
+	CatalogTypeOpportunityStatus   = "OPPORTUNITY_STATUS"
+	CatalogTypeAction              = "TYPE_ACTION"
+	CatalogTypeAsset               = "TYPE_ASSET"
+	CatalogTypeCandleStick         = "TYPE_CANDLE_STICK"
+	CatalogTypeCancelReason        = "CANCEL_REASON"
+	CatalogTypeCondition           = "TYPE_CONDITION"
+	CatalogTypeUserPrivileges      = "USER_PRIVILEGES"
+	CatalogTypeVisibility          = "TYPE_VISIBILITY"
+	CatalogTypeAgentThesisStatus   = "AGENT_THESIS_STATUS"
+	CatalogTypeAgentRunStatus      = "AGENT_RUN_STATUS"
+	CatalogTypeTransaction         = "TYPE_TRANSACTION"
+	CatalogTypeBacktestRunStatus   = "BACKTEST_RUN_STATUS"
+	CatalogTypeNotification        = "TYPE_NOTIFICATION"
+	CatalogTypeNotificationStatus  = "NOTIFICATION_STATUS"
+	CatalogTypeAgentProposalType   = "AGENT_PROPOSAL_TYPE"
+	CatalogTypeAgentProposalStatus = "AGENT_PROPOSAL_STATUS"
 )
 
 // Formatos de respuesta de las APIs (response_format de la coleccion apis). Cada callback declara
@@ -269,9 +308,34 @@ const (
 
 // Tags del catalogo TYPE_ACTION: sentido de la operacion del trigger
 const (
-	ActionTagBuy  = "BUY"
-	ActionTagSell = "SELL"
+	// Compra (long)
+	ActionTagBuy          = "BUY"
+	ActionTagCall         = "CALL"
+	ActionTagAccumulation = "ACCUMULATION"
+	ActionTagToTheMoon    = "TO-THE-MOON"
+	ActionTagDca          = "DCA"
+	ActionTagHedging      = "HEDGING"
+	// Venta (short)
+	ActionTagSell      = "SELL"
+	ActionTagShort     = "SHORT"
+	ActionTagPut       = "PUT"
+	ActionTagToTheHell = "TO-THE-HELL"
 )
+
+// ActionIsLong sentido de cada accion del catalogo TYPE_ACTION: true compra (long), false venta (short). Una accion
+// que no esta en el mapa no tiene sentido conocido (no se puede simular ni calcular su resultado)
+var ActionIsLong = map[string]bool{
+	ActionTagBuy:          true,
+	ActionTagCall:         true,
+	ActionTagAccumulation: true,
+	ActionTagToTheMoon:    true,
+	ActionTagDca:          true,
+	ActionTagHedging:      true,
+	ActionTagSell:         false,
+	ActionTagShort:        false,
+	ActionTagPut:          false,
+	ActionTagToTheHell:    false,
+}
 
 // Backtesting. Los CSV ("Export chart data" de TradingView) se guardan por su SHA-256 y nunca se borran al subir uno
 // nuevo, asi una corrida vieja se puede repetir con los mismos datos

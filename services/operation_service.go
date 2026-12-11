@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -1208,30 +1209,77 @@ func reviewSet(approve bool, approvedStatus cmm.CatalogStatus, now time.Time) bs
 	}
 }
 
-// ReviewConditionService aprueba o rechaza una condicion pendiente de aprobacion. Aprobada pasa a inactiva (aun no se
-// cumple) y el cronjob la evalua en el siguiente ciclo
-func ReviewConditionService(idCondition primitive.ObjectID, approve bool, now time.Time) *cmm.ErrorHandler {
+// pushAgentRunReview agrega la revision a la corrida que creo la condicion o el trigger (runFilter), dentro de la
+// transaccion de la revision. Si ninguna corrida coincide no es error: la revision de la entidad ya quedo hecha
+func pushAgentRunReview(sessCtx mongo.SessionContext, runFilter bson.M, review models.AgentRunReview) *cmm.ErrorHandler {
+	runFilter["logical_delete"] = false
+	update := bson.M{
+		"$push": bson.M{"reviews": review},
+		"$set":  bson.M{"last_updated_at": review.ReviewedAt},
+	}
+
+	result, err := models.AgentRunsModel.UpdateOne(sessCtx, runFilter, update)
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error guardando la revision en la corrida de los agentes.", cmm.LevelDatabase, "SOPRE141")
+	}
+	if result.MatchedCount == 0 {
+		log.Printf("[WARN] La revision de %s %s no tiene corrida de agentes donde guardarse", review.Entity, review.IDEntity.Hex())
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
+// ReviewConditionService aprueba o rechaza una condicion pendiente de aprobacion en una transaccion y guarda la
+// revision (con su comentario) en la corrida de los agentes que la creo. Aprobada pasa a inactiva (aun no se cumple) y
+// el cronjob la evalua en el siguiente ciclo
+func ReviewConditionService(idCondition primitive.ObjectID, approve bool, review models.AgentRunReview, now time.Time) *cmm.ErrorHandler {
 	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
 	defer cancel()
 
-	filter := bson.M{"_id": idCondition, "tag_status": cmm.GenericStatusPendingForApprove.Tag, "logical_delete": false}
-	set := reviewSet(approve, cmm.GenericStatusInactive, now)
-	set["next_execution_at"] = now
-
-	result, err := models.ConditionsModel.UpdateOne(ctx, filter, bson.M{"$set": set})
+	// Usamos cmm.Database porque cmm.AppConfig puede ser nil al iniciar
+	session, err := cmm.Database.Client().StartSession()
 	if err != nil {
-		return cmm.NewErrorHandler(err, "Error revisando la condicion.", cmm.LevelDatabase, "SOPRE066")
+		return cmm.NewErrorHandler(err, "Error iniciando la sesion de MongoDB.", cmm.LevelDatabase, "SOPRE142")
 	}
-	if result.MatchedCount == 0 {
-		return cmm.NewErrorHandler(fmt.Errorf("condition %s", idCondition.Hex()), "La condicion ya fue revisada o borrada.", cmm.LevelError, "SOPRE067")
+	defer session.EndSession(ctx)
+
+	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
+		// A. La condicion
+		filter := bson.M{"_id": idCondition, "tag_status": cmm.GenericStatusPendingForApprove.Tag, "logical_delete": false}
+		set := reviewSet(approve, cmm.GenericStatusInactive, now)
+		set["next_execution_at"] = now
+
+		result, errUpdate := models.ConditionsModel.UpdateOne(sessCtx, filter, bson.M{"$set": set})
+		if errUpdate != nil {
+			return nil, cmm.NewErrorHandler(errUpdate, "Error revisando la condicion.", cmm.LevelDatabase, "SOPRE066")
+		}
+		if result.MatchedCount == 0 {
+			return nil, cmm.NewErrorHandler(fmt.Errorf("condition %s", idCondition.Hex()), "La condicion ya fue revisada o borrada.", cmm.LevelError, "SOPRE067")
+		}
+
+		// B. La revision en la corrida que la creo
+		if errReview := pushAgentRunReview(sessCtx, bson.M{"id_conditions": idCondition}, review); !errReview.IsEmtpy() {
+			return nil, errReview
+		}
+
+		return nil, nil
+	}, txnOpts)
+	if err != nil {
+		var handler *cmm.ErrorHandler
+		if errors.As(err, &handler) {
+			return handler
+		}
+		return cmm.NewErrorHandler(err, "Error en la transaccion de la revision de la condicion.", cmm.LevelDatabase, "SOPRE143")
 	}
 
 	return cmm.NewEmptyErrorHandler()
 }
 
 // ReviewTriggerService aprueba o rechaza un trigger pendiente de aprobacion en una transaccion. Aprobado queda activo
-// y tambien se aprueban sus condiciones pendientes (idConditions) para que pueda activarse. Rechazado queda NOT-APPROVED
-func ReviewTriggerService(idTrigger primitive.ObjectID, approve bool, idConditions []primitive.ObjectID, now time.Time) *cmm.ErrorHandler {
+// y tambien se aprueban sus condiciones pendientes (idConditions) para que pueda activarse. Rechazado queda NOT-APPROVED.
+// La revision (con su comentario) se guarda en la corrida de los agentes que creo el trigger
+func ReviewTriggerService(idTrigger primitive.ObjectID, approve bool, idConditions []primitive.ObjectID, review models.AgentRunReview, now time.Time) *cmm.ErrorHandler {
 	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
 	defer cancel()
 
@@ -1255,7 +1303,12 @@ func ReviewTriggerService(idTrigger primitive.ObjectID, approve bool, idConditio
 			return nil, cmm.NewErrorHandler(fmt.Errorf("trigger %s", idTrigger.Hex()), "El trigger ya fue revisado o borrado.", cmm.LevelError, "SOPRE070")
 		}
 
-		// B. Sus condiciones pendientes, solo al aprobar
+		// B. La revision en la corrida que lo creo
+		if errReview := pushAgentRunReview(sessCtx, bson.M{"id_trigger": idTrigger}, review); !errReview.IsEmtpy() {
+			return nil, errReview
+		}
+
+		// C. Sus condiciones pendientes, solo al aprobar
 		if !approve || len(idConditions) == 0 {
 			return nil, nil
 		}
@@ -1274,6 +1327,58 @@ func ReviewTriggerService(idTrigger primitive.ObjectID, approve bool, idConditio
 			return handler
 		}
 		return cmm.NewErrorHandler(err, "Error en la transaccion de la revision.", cmm.LevelDatabase, "SOPRE072")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
+// ---------- Propuestas de la empresa de agentes ----------
+
+// CreateAgentProposalService inserta una propuesta pendiente de revision
+func CreateAgentProposalService(proposal models.AgentProposalsModelType) (string, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	result, err := models.AgentProposalsModel.InsertOne(ctx, proposal)
+	if err != nil {
+		return "", cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SOPRE144")
+	}
+
+	insertedID, ok := result.InsertedID.(primitive.ObjectID)
+	if !ok {
+		return "", cmm.NewErrorHandler(nil, "Error parseando el object ID.", cmm.LevelFatal, "SOPRE145")
+	}
+
+	return insertedID.Hex(), cmm.NewEmptyErrorHandler()
+}
+
+// ReviewAgentProposalService aprueba o rechaza una propuesta pendiente y guarda el comentario de la revision. Aprobarla
+// solo cambia su status, lo que propone se hace aparte
+func ReviewAgentProposalService(idProposal primitive.ObjectID, approve bool, comment string, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	status := cmm.AgentProposalStatusApproved
+	if !approve {
+		status = cmm.AgentProposalStatusRejected
+	}
+
+	filter := bson.M{"_id": idProposal, "tag_status": cmm.AgentProposalStatusPending.Tag, "logical_delete": false}
+	update := bson.M{"$set": bson.M{
+		"id_status":       status.ID,
+		"tag_status":      status.Tag,
+		"status":          status.Name,
+		"review_comment":  comment,
+		"reviewed_at":     now,
+		"last_updated_at": now,
+	}}
+
+	result, err := models.AgentProposalsModel.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error revisando la propuesta.", cmm.LevelDatabase, "SOPRE146")
+	}
+	if result.MatchedCount == 0 {
+		return cmm.NewErrorHandler(fmt.Errorf("proposal %s", idProposal.Hex()), "La propuesta ya fue revisada o borrada.", cmm.LevelError, "SOPRE147")
 	}
 
 	return cmm.NewEmptyErrorHandler()

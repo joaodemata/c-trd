@@ -52,9 +52,11 @@ type ListConditionsFormat struct {
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
 var ListConditionsFormatValidate = common.FormatValidateMiddlewareWithKey[ListConditionsFormat]("filters")
 
-// ListAgentThesesFormat filtro propio del listado de tesis, se concatena con cmm.PaginationFormatValidate
+// ListAgentThesesFormat filtros propios del listado de tesis, se concatena con cmm.PaginationFormatValidate.
+// tagTypePrivilege separa las tesis del super usuario de las de la empresa de agentes
 type ListAgentThesesFormat struct {
-	TagStatus string `json:"tagStatus" in:"query" validate:"omitempty,oneof=THESIS-PENDING THESIS-PROCESSING THESIS-PROCESSED"`
+	TagStatus        string `json:"tagStatus" in:"query" validate:"omitempty,oneof=THESIS-PENDING THESIS-PROCESSING THESIS-PROCESSED"`
+	TagTypePrivilege string `json:"tagTypePrivilege" in:"query" validate:"omitempty,oneof=SUPER_USER AGENT"`
 }
 
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
@@ -68,6 +70,16 @@ type ListAgentRunsFormat struct {
 
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
 var ListAgentRunsFormatValidate = common.FormatValidateMiddlewareWithKey[ListAgentRunsFormat]("filters")
+
+// ListAgentProposalsFormat filtros propios del listado de propuestas de los agentes, se concatena con
+// cmm.PaginationFormatValidate
+type ListAgentProposalsFormat struct {
+	TagType   string `json:"tagType" in:"query" validate:"omitempty,oneof=PROPOSAL-ASSET PROPOSAL-CONDITION-ADJUST PROPOSAL-CONDITION-RETIRE PROPOSAL-CALLBACK PROPOSAL-FEATURE"`
+	TagStatus string `json:"tagStatus" in:"query" validate:"omitempty,oneof=PROPOSAL-PENDING PROPOSAL-APPROVED PROPOSAL-REJECTED PROPOSAL-IMPLEMENTED"`
+}
+
+// Se inyecta en "filters" porque "payload" lo ocupa la paginacion
+var ListAgentProposalsFormatValidate = common.FormatValidateMiddlewareWithKey[ListAgentProposalsFormat]("filters")
 
 // ListPortfolioTransactionsFormat portfolio y filtros propios del listado de transacciones, se concatena con
 // cmm.PaginationFormatValidate (startDate y endDate filtran por la fecha de ejecucion)
@@ -131,3 +143,11 @@ type ListNotificationsFormat struct {
 
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
 var ListNotificationsFormatValidate = common.FormatValidateMiddlewareWithKey[ListNotificationsFormat]("filters")
+
+// AgentSnapshotFormat ventana de los resumenes del snapshot de la empresa de agentes (señales, rendimiento e historial):
+// cuantos dias hacia atras desde ahora
+type AgentSnapshotFormat struct {
+	Days int `json:"days" in:"query" validate:"required,min=7,max=365"`
+}
+
+var AgentSnapshotFormatValidate = common.FormatValidateMiddleware[AgentSnapshotFormat]

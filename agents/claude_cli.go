@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,15 +21,64 @@ type LLM interface {
 }
 
 // ClaudeCLI usa Claude Code en modo headless (claude -p) con la sesion del plan ya iniciada en el servidor.
-// El agente no tiene herramientas: todo el contexto viene en la entrada y el runner hace las llamadas a c-trd
+// Por defecto el agente no tiene herramientas: todo el contexto viene en la entrada y el runner hace las llamadas a
+// c-trd. AllowedTools solo puede habilitar herramientas de claudeGrantableTools (hoy WebSearch, para el
+// macroeconomista y el analista de tendencias); nunca una que ejecute, lea o escriba archivos
 type ClaudeCLI struct {
-	Bin     string        // ruta del binario, por defecto "claude"
-	Model   string        // opcional, ej: "opus"; vacio usa el del plan
-	Timeout time.Duration // por llamada
+	Bin          string        // ruta del binario, por defecto "claude"
+	Model        string        // opcional, ej: "opus"; vacio usa el del plan
+	Timeout      time.Duration // por llamada
+	AllowedTools []string      // opcional, herramientas habilitadas (de claudeGrantableTools)
+	MaxTurns     int           // opcional, por defecto 3
 }
 
 // Herramientas que se le quitan al agente, solo debe razonar y responder JSON
-const claudeDisallowedTools = "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,Read,Glob,Grep"
+var claudeBlockedTools = []string{"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Read", "Glob", "Grep"}
+
+// claudeGrantableTools herramientas que se pueden habilitar: WebSearch solo devuelve resultados de busqueda (no abre
+// paginas como WebFetch) y no puede ejecutar nada. Lo que traiga es texto: los prompts lo tratan como dato
+var claudeGrantableTools = map[string]bool{"WebSearch": true}
+
+// claudeDefaultMaxTurns turnos sin herramientas: responder el JSON
+const claudeDefaultMaxTurns = 3
+
+// Args argumentos de claude -p para el system prompt: las herramientas habilitadas se quitan de las bloqueadas y se
+// permiten con --allowedTools. Error si se pide una herramienta que no esta en claudeGrantableTools
+func (c ClaudeCLI) Args(systemPrompt string) ([]string, *cmm.ErrorHandler) {
+	allowed := map[string]bool{}
+	for _, tool := range c.AllowedTools {
+		if !claudeGrantableTools[tool] {
+			return nil, cmm.NewErrorHandler(fmt.Errorf("tool %q", tool), fmt.Sprintf("La herramienta %q no se puede habilitar a un agente", tool), cmm.LevelFatal, "AGCLAE005")
+		}
+		allowed[tool] = true
+	}
+
+	blocked := make([]string, 0, len(claudeBlockedTools))
+	for _, tool := range claudeBlockedTools {
+		if !allowed[tool] {
+			blocked = append(blocked, tool)
+		}
+	}
+	maxTurns := c.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = claudeDefaultMaxTurns
+	}
+
+	args := []string{
+		"-p",
+		"--output-format", "json",
+		"--system-prompt", systemPrompt,
+		"--disallowedTools", strings.Join(blocked, ","),
+		"--max-turns", strconv.Itoa(maxTurns),
+	}
+	if len(c.AllowedTools) > 0 {
+		args = append(args, "--allowedTools", strings.Join(c.AllowedTools, ","))
+	}
+	if c.Model != "" {
+		args = append(args, "--model", c.Model)
+	}
+	return args, cmm.NewEmptyErrorHandler()
+}
 
 // claudeResult sobre de la salida de "claude -p --output-format json"
 type claudeResult struct {
@@ -48,23 +98,17 @@ func (c ClaudeCLI) Complete(ctx context.Context, systemPrompt string, input stri
 		timeout = 10 * time.Minute
 	}
 
+	args, errArgs := c.Args(systemPrompt)
+	if !errArgs.IsEmtpy() {
+		return "", errArgs
+	}
+
 	// Carpeta vacia para que el agente no vea ningun archivo del servidor
 	workDir, err := os.MkdirTemp("", "ctrd-agent-")
 	if err != nil {
 		return "", cmm.NewErrorHandler(err, "No se pudo crear la carpeta temporal del agente", cmm.LevelFatal, "AGCLAE001")
 	}
 	defer os.RemoveAll(workDir)
-
-	args := []string{
-		"-p",
-		"--output-format", "json",
-		"--system-prompt", systemPrompt,
-		"--disallowedTools", claudeDisallowedTools,
-		"--max-turns", "3",
-	}
-	if c.Model != "" {
-		args = append(args, "--model", c.Model)
-	}
 
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
