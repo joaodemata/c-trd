@@ -151,6 +151,10 @@ const (
 	AgentThesesQuotaWindow = 7 * 24 * time.Hour
 	// Una tesis en PROCESSING por mas de este tiempo se considera abandonada (el runner fallo) y se vuelve a tomar
 	AgentThesisClaimTimeout = 12 * time.Hour
+	// Limites de los listados del snapshot de los agentes: oportunidades cerradas que se resumen y elementos de cada
+	// parte del historial (tesis, corridas y propuestas)
+	AgentSnapshotMaxOpportunities = 5000
+	AgentSnapshotMaxHistory       = 100
 	// Placeholder del codigo (pine_code) del trigger o de la condicion de webhook que se reemplaza por su id_webhook al guardarlo
 	CodeWebhookPlaceholder = "{{ID_WEBHOOK}}"
 )

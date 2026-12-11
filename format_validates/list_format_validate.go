@@ -143,3 +143,11 @@ type ListNotificationsFormat struct {
 
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
 var ListNotificationsFormatValidate = common.FormatValidateMiddlewareWithKey[ListNotificationsFormat]("filters")
+
+// AgentSnapshotFormat ventana de los resumenes del snapshot de la empresa de agentes (señales, rendimiento e historial):
+// cuantos dias hacia atras desde ahora
+type AgentSnapshotFormat struct {
+	Days int `json:"days" in:"query" validate:"required,min=7,max=365"`
+}
+
+var AgentSnapshotFormatValidate = common.FormatValidateMiddleware[AgentSnapshotFormat]
