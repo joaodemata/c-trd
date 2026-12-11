@@ -24,6 +24,9 @@ func operationRoutes(server *http.ServeMux) *http.ServeMux {
 	// Revision del super usuario de lo que crean los agentes. Rechazar borra logicamente; aprobar un trigger aprueba sus condiciones
 	api.Put("/operation/review/condition", controllers.ReviewConditionController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviewConditionFormatValidate, dv.ReviewConditionDataValidate)
 	api.Put("/operation/review/trigger", controllers.ReviewTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviewTriggerFormatValidate, dv.ReviewTriggerDataValidate)
+	// Propuestas de la empresa de agentes que no son tesis: las crea el agente y solo el super usuario las revisa
+	api.Post("/operation/create/agent_proposal", controllers.CreateAgentProposalController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeAgent.Tag), fv.CreateAgentProposalFormatValidate, dv.CreateAgentProposalDataValidate)
+	api.Put("/operation/review/agent_proposal", controllers.ReviewAgentProposalController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviewAgentProposalFormatValidate, dv.ReviewAgentProposalDataValidate)
 
 	// Eliminar (STATUS-DEAD, sin borrado logico) y revivir (super usuario). Eliminar una condicion elimina sus triggers y
 	// ambos cancelan las oportunidades en curso; revivir la condicion la deja inactiva y el trigger se revive aparte
@@ -32,8 +35,8 @@ func operationRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Put("/operation/delete/trigger", controllers.DeleteTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.DeleteTriggerFormatValidate, dv.DeleteTriggerDataValidate)
 	api.Put("/operation/revive/trigger", controllers.ReviveTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviveTriggerFormatValidate, dv.ReviveTriggerDataValidate)
 
-	// Cola de tesis de los agentes (super usuario)
-	api.Post("/operation/create/agent_thesis", controllers.CreateAgentThesisController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.CreateAgentThesisFormatValidate, dv.CreateAgentThesisDataValidate)
+	// Cola de tesis de los agentes: el super usuario y la empresa de agentes (usuario agente, con cupo semanal)
+	api.Post("/operation/create/agent_thesis", controllers.CreateAgentThesisController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag, cmm.UserPrivilegeAgent.Tag), fv.CreateAgentThesisFormatValidate, dv.CreateAgentThesisDataValidate)
 	api.Put("/operation/delete/agent_thesis", controllers.DeleteAgentThesisController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.DeleteAgentThesisFormatValidate, dv.DeleteAgentThesisDataValidate)
 	// Corridas del runner de los jueves en la noche (usuario agente): toma hasta 5 tesis FIFO y cierra cada corrida
 	api.Post("/operation/agent/start_run", controllers.StartAgentRunController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeAgent.Tag))

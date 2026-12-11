@@ -255,13 +255,40 @@ func ListAgentThesesController() http.HandlerFunc {
 			return
 		}
 
-		theses, total, err := services.GetAgentThesesService(payload.Limit, payload.Page, payload.Search, filters.TagStatus)
+		theses, total, err := services.GetAgentThesesService(payload.Limit, payload.Page, payload.Search, filters.TagStatus, filters.TagTypePrivilege)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
 			return
 		}
 
 		res.Send(http.StatusOK, "SUCCESS", "Listado de tesis.", "CLIS008", map[string]any{"theses": theses, "page": total})
+	}
+}
+
+// ListAgentProposalsController lista las propuestas de la empresa de agentes, las mas recientes primero
+func ListAgentProposalsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*cmm.PaginationFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE033", nil, err)
+			return
+		}
+
+		filters, err := cmm.GetFromRequestContext[*fv.ListAgentProposalsFormat](r, "filters")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE034", nil, err)
+			return
+		}
+
+		proposals, total, err := services.GetAgentProposalsService(payload.Limit, payload.Page, payload.Search, filters.TagType, filters.TagStatus)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Listado de propuestas.", "CLIS019", map[string]any{"proposals": proposals, "page": total})
 	}
 }
 

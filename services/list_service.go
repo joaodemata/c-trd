@@ -919,8 +919,8 @@ func GetActiveUsersByIDsService(ids []primitive.ObjectID) ([]models.UsersModelTy
 }
 
 // GetAgentThesesService lista paginadas las tesis de la cola de los agentes, las mas antiguas primero (orden FIFO).
-// tagStatus vacio lista todas
-func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string) ([]models.AgentThesesModelType, int64, *cmm.ErrorHandler) {
+// tagStatus vacio lista todas; tagTypePrivilege filtra por el privilegio de quien la creo (super usuario o agente)
+func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string, TagTypePrivilege string) ([]models.AgentThesesModelType, int64, *cmm.ErrorHandler) {
 	result := make([]models.AgentThesesModelType, 0)
 	if Limit <= 0 {
 		Limit = 10
@@ -935,6 +935,9 @@ func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string)
 	filter := bson.M{"logical_delete": false}
 	if TagStatus != "" {
 		filter["tag_status"] = TagStatus
+	}
+	if TagTypePrivilege != "" {
+		filter["tag_type_privilege"] = TagTypePrivilege
 	}
 	if Search != "" {
 		regexPattern := primitive.Regex{Pattern: regexp.QuoteMeta(Search), Options: "i"}
@@ -969,6 +972,95 @@ func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string)
 	}
 
 	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// CountAgentThesesByOwnerSinceService cuenta las tesis no borradas que creo el usuario desde since (cupo semanal del
+// usuario agente)
+func CountAgentThesesByOwnerSinceService(idUser primitive.ObjectID, since time.Time) (int64, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"id_user": idUser, "created_date": bson.M{"$gte": since}, "logical_delete": false}
+	total, err := models.AgentThesesModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return 0, cmm.NewErrorHandler(err, "Error contando las tesis del usuario", cmm.LevelDatabase, "SLISE083")
+	}
+
+	return total, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentProposalsService lista paginadas las propuestas de los agentes, las mas recientes primero. tagType y
+// tagStatus vacios no filtran
+func GetAgentProposalsService(Limit int, Page int, Search string, TagType string, TagStatus string) ([]models.AgentProposalsModelType, int64, *cmm.ErrorHandler) {
+	result := make([]models.AgentProposalsModelType, 0)
+	if Limit <= 0 {
+		Limit = 10
+	}
+	if Page <= 0 {
+		Page = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"logical_delete": false}
+	if TagType != "" {
+		filter["tag_type"] = TagType
+	}
+	if TagStatus != "" {
+		filter["tag_status"] = TagStatus
+	}
+	if Search != "" {
+		regexPattern := primitive.Regex{Pattern: regexp.QuoteMeta(Search), Options: "i"}
+		filter["$or"] = []bson.M{
+			{"title": regexPattern},
+			{"rationale": regexPattern},
+		}
+	}
+
+	totalDocs, err := models.AgentProposalsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error contando las propuestas", cmm.LevelDatabase, "SLISE084")
+	}
+	if totalDocs == 0 {
+		return result, 0, cmm.NewEmptyErrorHandler()
+	}
+
+	opts := options.Find().
+		SetSkip(int64((Page - 1) * Limit)).
+		SetLimit(int64(Limit)).
+		SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}})
+
+	cursor, err := models.AgentProposalsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error consultando las propuestas", cmm.LevelDatabase, "SLISE085")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error decodificando las propuestas", cmm.LevelDatabase, "SLISE086")
+	}
+
+	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentProposalService busca una propuesta no borrada por su ID. Si no existe retorna la propuesta vacia sin error
+func GetAgentProposalService(idProposal primitive.ObjectID) (models.AgentProposalsModelType, *cmm.ErrorHandler) {
+	var result models.AgentProposalsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	err := models.AgentProposalsModel.FindOne(ctx, bson.M{"_id": idProposal, "logical_delete": false}).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE087")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
 }
 
 // GetAgentThesisService busca una tesis no borrada por su ID. Si no existe retorna la tesis vacia sin error

@@ -28,6 +28,7 @@ func listRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Get("/list/triggers", c.ListTriggersController(), generalRateLimit, cmm.PaginationFormatValidate, fv.ListTriggersFormatValidate, dv.ListTriggersDataValidate)
 	// Agentes: cola de tesis (FIFO) y corridas para que el super usuario las revise
 	api.Get("/list/agent_theses", c.ListAgentThesesController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentThesesFormatValidate)
+	api.Get("/list/agent_proposals", c.ListAgentProposalsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentProposalsFormatValidate)
 	api.Get("/list/agent_runs", c.ListAgentRunsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentRunsFormatValidate)
 	// Usuarios del sistema (super usuario): startDate y endDate por fecha de creacion, tagPrivilege opcional
 	api.Get("/list/users", c.ListUsersController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListUsersFormatValidate)

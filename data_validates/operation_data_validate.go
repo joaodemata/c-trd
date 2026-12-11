@@ -508,6 +508,37 @@ func CreateAgentThesisDataValidate(next http.Handler) http.Handler {
 			return
 		}
 
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR090", nil, err)
+			return
+		}
+
+		// Solo la empresa de agentes envia el razonamiento y el rol que la propuso
+		isAgent := models.IsAgentOwner(authSession.RecordOwnerData)
+		if !isAgent && (payload.Rationale != "" || payload.ProposedBy != "") {
+			res.Error("FAIL", "rationale y proposedBy solo los envia el usuario agente", "DVOPR091", nil, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if isAgent && (payload.Rationale == "" || payload.ProposedBy == "") {
+			res.Error("FAIL", "El usuario agente debe enviar rationale y proposedBy", "DVOPR092", nil, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		// Cupo semanal de tesis de la empresa de agentes
+		if isAgent {
+			since := time.Now().UTC().Add(-cmm.AgentThesesQuotaWindow)
+			created, err := services.CountAgentThesesByOwnerSinceService(authSession.IDUser, since)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			if created >= cmm.AgentThesesPerWeekByAgent {
+				res.Error("FAIL", "El usuario agente ya completo su cupo semanal de tesis", "DVOPR093", created, cmm.NewEmptyErrorHandler())
+				return
+			}
+		}
+
 		r = cmm.SetInRequestContext(r, "asset", &asset)
 		r = cmm.SetInRequestContext(r, "action", &action)
 		next.ServeHTTP(w, r)
@@ -762,6 +793,101 @@ func ReviewTriggerDataValidate(next http.Handler) http.Handler {
 		}
 
 		r = cmm.SetInRequestContext(r, "trigger", &trigger)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---------- Propuestas de la empresa de agentes ----------
+
+// CreateAgentProposalDataValidate valida la condicion de las propuestas que la ajustan o la retiran: es obligatoria,
+// debe existir y estar activa o inactiva. Los otros tipos no llevan condicion. Deja en el contexto la condicion
+// (proposalCondition), nil si el tipo no la usa
+func CreateAgentProposalDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.CreateAgentProposalFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR094", nil, err)
+			return
+		}
+
+		if !models.IsConditionProposal(payload.TagType) {
+			if payload.IdCondition != "" {
+				res.Error("FAIL", "Solo las propuestas de ajustar o retirar una condicion llevan idCondition", "DVOPR095", payload.TagType, cmm.NewEmptyErrorHandler())
+				return
+			}
+
+			var noCondition *primitive.ObjectID
+			r = cmm.SetInRequestContext(r, "proposalCondition", noCondition)
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if payload.IdCondition == "" {
+			res.Error("FAIL", "La propuesta debe indicar la condicion (idCondition)", "DVOPR096", payload.TagType, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		idCondition, err := cmm.ParseHexToObjectId(payload.IdCondition)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		found, err := services.GetConditionsByIDsService([]primitive.ObjectID{idCondition})
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if len(found) == 0 {
+			res.Error("FAIL", "La condicion enviada no existe", "DVOPR097", payload.IdCondition, cmm.NewEmptyErrorHandler())
+			return
+		}
+		tagStatus := found[0].TagStatus
+		if tagStatus != cmm.GenericStatusActive.Tag && tagStatus != cmm.GenericStatusInactive.Tag {
+			res.Error("FAIL", "Solo se puede proponer ajustar o retirar una condicion activa o inactiva", "DVOPR098", tagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "proposalCondition", &idCondition)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ReviewAgentProposalDataValidate valida que la propuesta exista y este pendiente. Deja la propuesta en el contexto
+// (proposal)
+func ReviewAgentProposalDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.ReviewAgentProposalFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR099", nil, err)
+			return
+		}
+
+		idProposal, err := cmm.ParseHexToObjectId(payload.IdProposal)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		proposal, err := services.GetAgentProposalService(idProposal)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if proposal.ID.IsZero() {
+			res.Error("FAIL", "La propuesta enviada no existe", "DVOPR100", payload.IdProposal, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if proposal.TagStatus != cmm.AgentProposalStatusPending.Tag {
+			res.Error("FAIL", "La propuesta no esta pendiente de revision", "DVOPR101", proposal.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "proposal", &proposal)
 		next.ServeHTTP(w, r)
 	})
 }
