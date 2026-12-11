@@ -666,8 +666,8 @@ func ListAgentSignalsController() http.HandlerFunc {
 	}
 }
 
-// ListAgentPerformanceController rendimiento de cada trigger: oportunidades cerradas en los ultimos days dias y su
-// ultimo backtest exitoso. Lo lee el snapshot de la empresa de agentes
+// ListAgentPerformanceController rendimiento de cada trigger, sumando todas sus versiones: oportunidades cerradas en
+// los ultimos days dias y su ultimo backtest exitoso. Lo lee el snapshot de la empresa de agentes
 func ListAgentPerformanceController() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		res := cmm.NewResponseHandler(w)
@@ -692,7 +692,22 @@ func ListAgentPerformanceController() http.HandlerFunc {
 			return
 		}
 
-		performance := models.NewAgentTriggerPerformances(outcomes, backtests)
+		// Versiones de los triggers para sumar el rendimiento de los que se editaron
+		idTriggers := make([]primitive.ObjectID, 0, len(outcomes)+len(backtests))
+		for _, outcome := range outcomes {
+			idTriggers = append(idTriggers, outcome.IDTrigger)
+		}
+		for _, backtest := range backtests {
+			idTriggers = append(idTriggers, backtest.IDTrigger)
+		}
+
+		versions, err := services.GetAgentTriggerVersionsService(idTriggers)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		performance := models.NewAgentTriggerPerformances(outcomes, backtests, versions)
 		res.Send(http.StatusOK, "SUCCESS", "Rendimiento de los triggers.", "CLIS021", map[string]any{"performance": performance, "since": since})
 	}
 }

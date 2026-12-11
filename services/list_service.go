@@ -2311,3 +2311,60 @@ func GetAgentHistoryProposalsService(since time.Time) ([]models.AgentProposalsMo
 
 	return result, cmm.NewEmptyErrorHandler()
 }
+
+// GetAgentTriggerVersionsService todas las versiones (tambien las borradas) de los triggers de idTriggers: busca la
+// raiz de cada uno y luego la raiz y sus reemplazos. Sirve para sumar el rendimiento de un trigger editado
+func GetAgentTriggerVersionsService(idTriggers []primitive.ObjectID) ([]models.AgentTriggerVersion, *cmm.ErrorHandler) {
+	result := make([]models.AgentTriggerVersion, 0)
+	if len(idTriggers) == 0 {
+		return result, cmm.NewEmptyErrorHandler()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	projection := options.Find().SetProjection(bson.M{
+		"_id": 1, "id_reference_root": 1, "tag": 1, "tag_asset": 1, "tag_action": 1, "logical_delete": 1, "created_date": 1,
+	})
+
+	// A. Raiz de cada trigger
+	cursor, err := models.TriggersModel.Find(ctx, bson.M{"_id": bson.M{"$in": idTriggers}}, projection)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando los triggers del rendimiento", cmm.LevelDatabase, "SLISE102")
+	}
+	var triggers []models.AgentTriggerVersion
+	errDecode := cursor.All(ctx, &triggers)
+	cursor.Close(ctx)
+	if errDecode != nil {
+		return result, cmm.NewErrorHandler(errDecode, "Error decodificando los triggers del rendimiento", cmm.LevelDatabase, "SLISE103")
+	}
+
+	roots := make([]primitive.ObjectID, 0, len(triggers))
+	for _, trigger := range triggers {
+		if trigger.IdReferenceRoot != nil {
+			roots = append(roots, *trigger.IdReferenceRoot)
+			continue
+		}
+		roots = append(roots, trigger.ID)
+	}
+	if len(roots) == 0 {
+		return result, cmm.NewEmptyErrorHandler()
+	}
+
+	// B. La raiz y todos sus reemplazos
+	filter := bson.M{"$or": []bson.M{
+		{"_id": bson.M{"$in": roots}},
+		{"id_reference_root": bson.M{"$in": roots}},
+	}}
+	cursor, err = models.TriggersModel.Find(ctx, filter, projection)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando las versiones de los triggers", cmm.LevelDatabase, "SLISE104")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando las versiones de los triggers", cmm.LevelDatabase, "SLISE105")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}

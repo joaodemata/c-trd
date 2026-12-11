@@ -213,8 +213,21 @@ type AgentBacktestMetrics struct {
 	MaxDrawdownR  *float64 `json:"maxDrawdownR"`
 }
 
-// AgentBacktestSummary ultimo backtest exitoso de un trigger
+// AgentTriggerVersion version de un trigger que lee el servicio. Al editar un trigger se borra logicamente el anterior
+// y el nuevo guarda en id_reference_root el primero de la cadena (la raiz), que es null en la raiz misma
+type AgentTriggerVersion struct {
+	ID              primitive.ObjectID  `bson:"_id"`
+	IdReferenceRoot *primitive.ObjectID `bson:"id_reference_root"`
+	Tag             string              `bson:"tag"`
+	TagAsset        string              `bson:"tag_asset"`
+	TagAction       string              `bson:"tag_action"`
+	LogicalDelete   bool                `bson:"logical_delete"`
+	CreatedDate     time.Time           `bson:"created_date"`
+}
+
+// AgentBacktestSummary ultimo backtest exitoso de un trigger, de cualquiera de sus versiones
 type AgentBacktestSummary struct {
+	IDTrigger      string               `json:"idTrigger" description:"Version del trigger sobre la que se corrio"`
 	Timeframe      string               `json:"timeframe"`
 	FirstBarAt     time.Time            `json:"firstBarAt"`
 	LastBarAt      time.Time            `json:"lastBarAt"`
@@ -223,41 +236,111 @@ type AgentBacktestSummary struct {
 	WithConditions AgentBacktestMetrics `json:"withConditions"`
 }
 
-// AgentTriggerPerformance rendimiento de un trigger: oportunidades cerradas en la ventana y su ultimo backtest
+// AgentTriggerPerformance rendimiento de un trigger con todas sus versiones: oportunidades cerradas en la ventana y su
+// ultimo backtest. El id y los tags son los de la version actual
 type AgentTriggerPerformance struct {
-	IDTrigger     string                 `json:"idTrigger"`
+	IDTrigger     string                 `json:"idTrigger" description:"Version actual (la que no esta borrada o, si todas lo estan, la mas reciente)"`
 	TagTrigger    string                 `json:"tagTrigger"`
 	TagAsset      string                 `json:"tagAsset"`
 	TagAction     string                 `json:"tagAction"`
+	Versions      int                    `json:"versions" description:"Versiones del trigger (1 si nunca se edito)"`
 	Opportunities AgentOpportunityCounts `json:"opportunities"`
 	Wins          int                    `json:"wins" description:"Cerradas con resultado mayor a 0"`
 	Losses        int                    `json:"losses" description:"Cerradas con resultado menor a 0"`
 	AvgReturnPct  *float64               `json:"avgReturnPct" description:"Resultado promedio en % desde el precio de activacion, null si ninguna tiene precios"`
 	CancelReasons map[string]int         `json:"cancelReasons"`
-	Backtest      *AgentBacktestSummary  `json:"backtest" description:"null si el trigger no tiene backtests exitosos"`
+	Backtest      *AgentBacktestSummary  `json:"backtest" description:"null si ninguna version tiene backtests exitosos"`
 }
 
-// NewAgentTriggerPerformances agrupa las oportunidades cerradas por trigger y les suma el ultimo backtest. Los triggers
-// con mas oportunidades van primero; los que solo tienen backtest van al final
-func NewAgentTriggerPerformances(outcomes []AgentOpportunityOutcome, backtests []AgentBacktestRow) []AgentTriggerPerformance {
-	byTrigger := map[primitive.ObjectID]*AgentTriggerPerformance{}
+// triggerChains raiz de cada version, version actual de cada raiz y cuantas versiones tiene
+type triggerChains struct {
+	rootOf   map[primitive.ObjectID]primitive.ObjectID
+	current  map[primitive.ObjectID]AgentTriggerVersion
+	versions map[primitive.ObjectID]int
+}
+
+// newTriggerChains agrupa las versiones por su raiz. La version actual es la que no esta borrada; si todas lo estan,
+// la mas reciente
+func newTriggerChains(versions []AgentTriggerVersion) triggerChains {
+	chains := triggerChains{
+		rootOf:   map[primitive.ObjectID]primitive.ObjectID{},
+		current:  map[primitive.ObjectID]AgentTriggerVersion{},
+		versions: map[primitive.ObjectID]int{},
+	}
+	for _, version := range versions {
+		if _, seen := chains.rootOf[version.ID]; seen {
+			continue
+		}
+		root := version.ID
+		if version.IdReferenceRoot != nil {
+			root = *version.IdReferenceRoot
+		}
+		chains.rootOf[version.ID] = root
+		chains.versions[root]++
+
+		current, ok := chains.current[root]
+		if !ok || isNewerTriggerVersion(version, current) {
+			chains.current[root] = version
+		}
+	}
+	return chains
+}
+
+// isNewerTriggerVersion true si candidate es mas actual que current: la no borrada gana, si no la mas reciente
+func isNewerTriggerVersion(candidate AgentTriggerVersion, current AgentTriggerVersion) bool {
+	if candidate.LogicalDelete != current.LogicalDelete {
+		return !candidate.LogicalDelete
+	}
+	return candidate.CreatedDate.After(current.CreatedDate)
+}
+
+// root raiz de la version; un trigger sin versiones conocidas es su propia raiz
+func (c triggerChains) root(idTrigger primitive.ObjectID) primitive.ObjectID {
+	if root, ok := c.rootOf[idTrigger]; ok {
+		return root
+	}
+	return idTrigger
+}
+
+// isNewerBacktest true si candidate termino despues que current (un backtest sin fecha de fin es el mas antiguo)
+func isNewerBacktest(candidate AgentBacktestRow, current AgentBacktestRow) bool {
+	if candidate.FinishedAt == nil {
+		return false
+	}
+	return current.FinishedAt == nil || candidate.FinishedAt.After(*current.FinishedAt)
+}
+
+// NewAgentTriggerPerformances agrupa las oportunidades cerradas por trigger, sumando todas sus versiones (versions),
+// y les agrega el backtest mas reciente de cualquiera de ellas. Los triggers con mas oportunidades van primero; los que
+// solo tienen backtest van al final
+func NewAgentTriggerPerformances(outcomes []AgentOpportunityOutcome, backtests []AgentBacktestRow, versions []AgentTriggerVersion) []AgentTriggerPerformance {
+	chains := newTriggerChains(versions)
+	byRoot := map[primitive.ObjectID]*AgentTriggerPerformance{}
 	returnSums := map[primitive.ObjectID]float64{}
 	returnCounts := map[primitive.ObjectID]int{}
 
-	get := func(id primitive.ObjectID, tagTrigger string, tagAsset string, tagAction string) *AgentTriggerPerformance {
-		if performance, ok := byTrigger[id]; ok {
-			return performance
+	// get rendimiento de la raiz: id y tags de la version actual si se conoce, si no los del registro
+	get := func(idTrigger primitive.ObjectID, tagTrigger string, tagAsset string, tagAction string) (primitive.ObjectID, *AgentTriggerPerformance) {
+		root := chains.root(idTrigger)
+		if performance, ok := byRoot[root]; ok {
+			return root, performance
 		}
 		performance := &AgentTriggerPerformance{
-			IDTrigger: id.Hex(), TagTrigger: tagTrigger, TagAsset: tagAsset, TagAction: tagAction,
-			CancelReasons: map[string]int{},
+			IDTrigger: idTrigger.Hex(), TagTrigger: tagTrigger, TagAsset: tagAsset, TagAction: tagAction,
+			Versions: max(chains.versions[root], 1), CancelReasons: map[string]int{},
 		}
-		byTrigger[id] = performance
-		return performance
+		if current, ok := chains.current[root]; ok {
+			performance.IDTrigger = current.ID.Hex()
+			performance.TagTrigger = current.Tag
+			performance.TagAsset = current.TagAsset
+			performance.TagAction = current.TagAction
+		}
+		byRoot[root] = performance
+		return root, performance
 	}
 
 	for _, outcome := range outcomes {
-		performance := get(outcome.IDTrigger, outcome.TagTrigger, outcome.TagAsset, outcome.TagAction)
+		root, performance := get(outcome.IDTrigger, outcome.TagTrigger, outcome.TagAsset, outcome.TagAction)
 		switch outcome.TagStatus {
 		case cmm.OpportunityStatusFinished.Tag:
 			performance.Opportunities.Finished++
@@ -270,12 +353,13 @@ func NewAgentTriggerPerformances(outcomes []AgentOpportunityOutcome, backtests [
 			}
 		}
 
+		// Cada oportunidad usa la accion con la que se creo (una version puede haber cambiado la accion)
 		returnPct, ok := opportunityReturnPct(outcome)
 		if !ok {
 			continue
 		}
-		returnSums[outcome.IDTrigger] += returnPct
-		returnCounts[outcome.IDTrigger]++
+		returnSums[root] += returnPct
+		returnCounts[root]++
 		if returnPct > 0 {
 			performance.Wins++
 		}
@@ -284,17 +368,24 @@ func NewAgentTriggerPerformances(outcomes []AgentOpportunityOutcome, backtests [
 		}
 	}
 
-	for id, count := range returnCounts {
-		avg := roundTo(returnSums[id]/float64(count), 2)
-		byTrigger[id].AvgReturnPct = &avg
+	for root, count := range returnCounts {
+		avg := roundTo(returnSums[root]/float64(count), 2)
+		byRoot[root].AvgReturnPct = &avg
 	}
 
+	latestBacktest := map[primitive.ObjectID]AgentBacktestRow{}
 	for _, row := range backtests {
 		if row.Results == nil {
 			continue
 		}
-		performance := get(row.IDTrigger, row.TagTrigger, row.TagAsset, row.TagAction)
-		performance.Backtest = &AgentBacktestSummary{
+		root, _ := get(row.IDTrigger, row.TagTrigger, row.TagAsset, row.TagAction)
+		if latest, ok := latestBacktest[root]; !ok || isNewerBacktest(row, latest) {
+			latestBacktest[root] = row
+		}
+	}
+	for root, row := range latestBacktest {
+		byRoot[root].Backtest = &AgentBacktestSummary{
+			IDTrigger:      row.IDTrigger.Hex(),
 			Timeframe:      row.TagCandlestickTimeframe,
 			FirstBarAt:     row.DatasetFirstBarAt,
 			LastBarAt:      row.DatasetLastBarAt,
@@ -304,8 +395,8 @@ func NewAgentTriggerPerformances(outcomes []AgentOpportunityOutcome, backtests [
 		}
 	}
 
-	result := make([]AgentTriggerPerformance, 0, len(byTrigger))
-	for _, performance := range byTrigger {
+	result := make([]AgentTriggerPerformance, 0, len(byRoot))
+	for _, performance := range byRoot {
 		result = append(result, *performance)
 	}
 	sort.Slice(result, func(i, j int) bool {
