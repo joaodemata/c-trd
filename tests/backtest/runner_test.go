@@ -13,19 +13,27 @@ import (
 func TestIsLongAction(t *testing.T) {
 	t.Parallel()
 
-	isLong, err := backtest.IsLongAction(cmm.ActionTagBuy)
-	testutil.RequireEmptyError(t, err)
-	if !isLong {
-		t.Error("BUY debe ser compra")
+	longs := []string{cmm.ActionTagBuy, cmm.ActionTagCall, cmm.ActionTagAccumulation, cmm.ActionTagToTheMoon, cmm.ActionTagDca, cmm.ActionTagHedging}
+	shorts := []string{cmm.ActionTagSell, cmm.ActionTagShort, cmm.ActionTagPut, cmm.ActionTagToTheHell}
+	for _, tagAction := range longs {
+		isLong, err := backtest.IsLongAction(tagAction)
+		testutil.RequireEmptyError(t, err)
+		if !isLong {
+			t.Errorf("%s debe ser compra", tagAction)
+		}
+	}
+	for _, tagAction := range shorts {
+		isLong, err := backtest.IsLongAction(tagAction)
+		testutil.RequireEmptyError(t, err)
+		if isLong {
+			t.Errorf("%s debe ser venta", tagAction)
+		}
+	}
+	if total := len(longs) + len(shorts); len(cmm.ActionIsLong) != total {
+		t.Errorf("cmm.ActionIsLong tiene %d acciones, se esperaban %d", len(cmm.ActionIsLong), total)
 	}
 
-	isLong, err = backtest.IsLongAction(cmm.ActionTagSell)
-	testutil.RequireEmptyError(t, err)
-	if isLong {
-		t.Error("SELL debe ser venta")
-	}
-
-	_, err = backtest.IsLongAction("HOLD")
+	_, err := backtest.IsLongAction("HOLD")
 	testutil.RequireTrackingCode(t, err, "BTRUNE006")
 }
 

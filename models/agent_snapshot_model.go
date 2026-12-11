@@ -322,20 +322,22 @@ func (c AgentOpportunityCounts) total() int {
 	return c.Finished + c.Expired + c.Canceled
 }
 
-// opportunityReturnPct resultado en % de la oportunidad desde el precio de activacion hasta el de cierre, segun la
-// accion (en SELL gana si el precio baja). false si le falta algun precio o la accion no es BUY ni SELL
+// opportunityReturnPct resultado en % de la oportunidad desde el precio de activacion hasta el de cierre, segun el
+// sentido de la accion (en las de venta gana si el precio baja). false si le falta algun precio o la accion no tiene
+// sentido conocido (cmm.ActionIsLong)
 func opportunityReturnPct(outcome AgentOpportunityOutcome) (float64, bool) {
 	if outcome.PriceActiveOpportunity == nil || outcome.PriceAchieved == nil || *outcome.PriceActiveOpportunity == 0 {
 		return 0, false
 	}
+	isLong, known := cmm.ActionIsLong[outcome.TagAction]
+	if !known {
+		return 0, false
+	}
 	change := (*outcome.PriceAchieved - *outcome.PriceActiveOpportunity) / *outcome.PriceActiveOpportunity * 100
-	switch outcome.TagAction {
-	case cmm.ActionTagBuy:
-		return change, true
-	case cmm.ActionTagSell:
+	if !isLong {
 		return -change, true
 	}
-	return 0, false
+	return change, true
 }
 
 // NewAgentBacktestMetrics metricas principales de una variante del backtest

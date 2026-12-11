@@ -186,15 +186,13 @@ func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFi
 	return finish
 }
 
-// IsLongAction true si la accion del trigger es compra y false si es venta
+// IsLongAction true si la accion del trigger es compra y false si es venta (cmm.ActionIsLong)
 func IsLongAction(tagAction string) (bool, *cmm.ErrorHandler) {
-	switch tagAction {
-	case cmm.ActionTagBuy:
-		return true, cmm.NewEmptyErrorHandler()
-	case cmm.ActionTagSell:
-		return false, cmm.NewEmptyErrorHandler()
+	isLong, known := cmm.ActionIsLong[tagAction]
+	if !known {
+		return false, cmm.NewErrorHandler(fmt.Errorf("action %q", tagAction), fmt.Sprintf("La accion %q no tiene un sentido de compra o venta conocido", tagAction), cmm.LevelError, "BTRUNE006")
 	}
-	return false, cmm.NewErrorHandler(fmt.Errorf("action %q", tagAction), fmt.Sprintf("La accion %q no es %s ni %s", tagAction, cmm.ActionTagBuy, cmm.ActionTagSell), cmm.LevelError, "BTRUNE006")
+	return isLong, cmm.NewEmptyErrorHandler()
 }
 
 // buildConditionTimeline fuentes del estado de la condicion segun condition_source: las evaluaciones guardadas hasta

@@ -308,9 +308,34 @@ const (
 
 // Tags del catalogo TYPE_ACTION: sentido de la operacion del trigger
 const (
-	ActionTagBuy  = "BUY"
-	ActionTagSell = "SELL"
+	// Compra (long)
+	ActionTagBuy          = "BUY"
+	ActionTagCall         = "CALL"
+	ActionTagAccumulation = "ACCUMULATION"
+	ActionTagToTheMoon    = "TO-THE-MOON"
+	ActionTagDca          = "DCA"
+	ActionTagHedging      = "HEDGING"
+	// Venta (short)
+	ActionTagSell      = "SELL"
+	ActionTagShort     = "SHORT"
+	ActionTagPut       = "PUT"
+	ActionTagToTheHell = "TO-THE-HELL"
 )
+
+// ActionIsLong sentido de cada accion del catalogo TYPE_ACTION: true compra (long), false venta (short). Una accion
+// que no esta en el mapa no tiene sentido conocido (no se puede simular ni calcular su resultado)
+var ActionIsLong = map[string]bool{
+	ActionTagBuy:          true,
+	ActionTagCall:         true,
+	ActionTagAccumulation: true,
+	ActionTagToTheMoon:    true,
+	ActionTagDca:          true,
+	ActionTagHedging:      true,
+	ActionTagSell:         false,
+	ActionTagShort:        false,
+	ActionTagPut:          false,
+	ActionTagToTheHell:    false,
+}
 
 // Backtesting. Los CSV ("Export chart data" de TradingView) se guardan por su SHA-256 y nunca se borran al subir uno
 // nuevo, asi una corrida vieja se puede repetir con los mismos datos
