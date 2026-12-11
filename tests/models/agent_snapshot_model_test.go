@@ -182,7 +182,7 @@ func TestNewAgentTriggerPerformances(t *testing.T) {
 		{IDTrigger: primitive.NewObjectID(), TagTrigger: "SIN-RESULTADOS"},
 	}
 
-	performances := models.NewAgentTriggerPerformances(outcomes, backtests)
+	performances := models.NewAgentTriggerPerformances(outcomes, backtests, nil)
 
 	if len(performances) != 3 {
 		t.Fatalf("len = %d, se esperaban 3: %+v", len(performances), performances)
@@ -290,7 +290,7 @@ func TestNewAgentTriggerPerformancesActionDirection(t *testing.T) {
 				IDTrigger: primitive.NewObjectID(), TagTrigger: "T", TagAction: tt.tagAction, TagStatus: cmm.OpportunityStatusFinished.Tag,
 				PriceActiveOpportunity: price(100), PriceAchieved: price(110),
 			}
-			performances := models.NewAgentTriggerPerformances([]models.AgentOpportunityOutcome{outcome}, nil)
+			performances := models.NewAgentTriggerPerformances([]models.AgentOpportunityOutcome{outcome}, nil, nil)
 
 			got := performances[0].AvgReturnPct
 			if tt.want == nil {
@@ -301,5 +301,81 @@ func TestNewAgentTriggerPerformancesActionDirection(t *testing.T) {
 			}
 			requireFloat(t, "avgReturnPct", got, *tt.want)
 		})
+	}
+}
+
+func TestNewAgentTriggerPerformancesGroupsVersions(t *testing.T) {
+	t.Parallel()
+
+	// BTC-RSI editado dos veces: raiz y v2 borradas, v3 actual. Sus oportunidades y backtests se suman en uno solo
+	root, v2, v3 := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+	created := func(day int) time.Time { return time.Date(2026, 11, day, 0, 0, 0, 0, time.UTC) }
+	versions := []models.AgentTriggerVersion{
+		{ID: v3, IdReferenceRoot: &root, Tag: "BTC-RSI", TagAsset: "BTC", TagAction: cmm.ActionTagAccumulation, CreatedDate: created(10)},
+		{ID: root, Tag: "BTC-RSI-OLD", TagAsset: "BTC", TagAction: cmm.ActionTagBuy, LogicalDelete: true, CreatedDate: created(1)},
+		{ID: v2, IdReferenceRoot: &root, Tag: "BTC-RSI", TagAsset: "BTC", TagAction: cmm.ActionTagAccumulation, LogicalDelete: true, CreatedDate: created(5)},
+		// Repetida (el servicio puede traerla dos veces): no cuenta como otra version
+		{ID: v2, IdReferenceRoot: &root, LogicalDelete: true, CreatedDate: created(5)},
+	}
+
+	outcomes := []models.AgentOpportunityOutcome{
+		// La de la raiz se creo con BUY: +10%
+		{IDTrigger: root, TagTrigger: "BTC-RSI-OLD", TagAction: cmm.ActionTagBuy, TagStatus: cmm.OpportunityStatusFinished.Tag, PriceActiveOpportunity: price(100), PriceAchieved: price(110)},
+		{IDTrigger: v2, TagTrigger: "BTC-RSI", TagAction: cmm.ActionTagAccumulation, TagStatus: cmm.OpportunityStatusExpired.Tag},
+		// v3: -4%
+		{IDTrigger: v3, TagTrigger: "BTC-RSI", TagAction: cmm.ActionTagAccumulation, TagStatus: cmm.OpportunityStatusFinished.Tag, PriceActiveOpportunity: price(100), PriceAchieved: price(96)},
+	}
+
+	day1, day5 := created(2), created(6)
+	backtests := []models.AgentBacktestRow{
+		{IDTrigger: root, FinishedAt: &day1, Results: &models.BacktestResults{TriggerOnly: models.BacktestMetrics{TradeCount: 1}}},
+		{IDTrigger: v2, FinishedAt: &day5, Results: &models.BacktestResults{TriggerOnly: models.BacktestMetrics{TradeCount: 2}}},
+		// Sin fecha de fin: es el mas antiguo aunque sea de la version actual
+		{IDTrigger: v3, Results: &models.BacktestResults{TriggerOnly: models.BacktestMetrics{TradeCount: 3}}},
+	}
+
+	// Un trigger sin versiones conocidas queda con sus propios datos
+	alone := primitive.NewObjectID()
+	outcomes = append(outcomes, models.AgentOpportunityOutcome{IDTrigger: alone, TagTrigger: "ETH-DCA", TagAsset: "ETH", TagAction: cmm.ActionTagDca, TagStatus: cmm.OpportunityStatusExpired.Tag})
+
+	performances := models.NewAgentTriggerPerformances(outcomes, backtests, versions)
+
+	if len(performances) != 2 {
+		t.Fatalf("len = %d, se esperaban 2 (las 3 versiones juntas y el trigger solo): %+v", len(performances), performances)
+	}
+
+	btc := performances[0]
+	if btc.IDTrigger != v3.Hex() || btc.TagTrigger != "BTC-RSI" || btc.TagAction != cmm.ActionTagAccumulation || btc.Versions != 3 {
+		t.Errorf("version actual = %s %s %s, versiones = %d; se esperaba v3 BTC-RSI ACCUMULATION con 3", btc.IDTrigger, btc.TagTrigger, btc.TagAction, btc.Versions)
+	}
+	if btc.Opportunities != (models.AgentOpportunityCounts{Finished: 2, Expired: 1}) || btc.Wins != 1 || btc.Losses != 1 {
+		t.Errorf("oportunidades = %+v wins = %d losses = %d", btc.Opportunities, btc.Wins, btc.Losses)
+	}
+	requireFloat(t, "avgReturnPct", btc.AvgReturnPct, 3)
+	if btc.Backtest == nil || btc.Backtest.IDTrigger != v2.Hex() || btc.Backtest.TriggerOnly.TradeCount != 2 {
+		t.Errorf("backtest = %+v, se esperaba el de v2 (el que termino ultimo)", btc.Backtest)
+	}
+
+	eth := performances[1]
+	if eth.IDTrigger != alone.Hex() || eth.TagTrigger != "ETH-DCA" || eth.Versions != 1 || eth.Backtest != nil {
+		t.Errorf("trigger sin versiones = %+v", eth)
+	}
+}
+
+func TestNewAgentTriggerPerformancesAllVersionsDeleted(t *testing.T) {
+	t.Parallel()
+
+	// Si todas las versiones estan borradas, la actual es la mas reciente
+	root, v2 := primitive.NewObjectID(), primitive.NewObjectID()
+	versions := []models.AgentTriggerVersion{
+		{ID: root, Tag: "OLD", LogicalDelete: true, CreatedDate: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+		{ID: v2, IdReferenceRoot: &root, Tag: "NEW", LogicalDelete: true, CreatedDate: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)},
+	}
+	outcomes := []models.AgentOpportunityOutcome{{IDTrigger: root, TagTrigger: "OLD", TagStatus: cmm.OpportunityStatusExpired.Tag}}
+
+	performances := models.NewAgentTriggerPerformances(outcomes, nil, versions)
+
+	if len(performances) != 1 || performances[0].IDTrigger != v2.Hex() || performances[0].TagTrigger != "NEW" || performances[0].Versions != 2 {
+		t.Errorf("rendimiento = %+v, se esperaba la version NEW con 2 versiones", performances)
 	}
 }
