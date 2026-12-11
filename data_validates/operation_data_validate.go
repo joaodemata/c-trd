@@ -1539,8 +1539,8 @@ func backtestTriggerProblems(idTriggerHex string, trigger models.TriggersModelTy
 	if !slices.Contains(dataset.SignalTags, strings.ToUpper(trigger.Tag)) {
 		problems = append(problems, fmt.Sprintf("%s: el CSV del dataset no tiene la columna %s%s", trigger.Tag, cmm.BacktestSignalColumnPrefix, trigger.Tag))
 	}
-	if trigger.TagAction != cmm.ActionTagBuy && trigger.TagAction != cmm.ActionTagSell {
-		problems = append(problems, fmt.Sprintf("%s: la accion %s no es %s ni %s", trigger.Tag, trigger.TagAction, cmm.ActionTagBuy, cmm.ActionTagSell))
+	if _, known := cmm.ActionIsLong[trigger.TagAction]; !known {
+		problems = append(problems, fmt.Sprintf("%s: la accion %s no tiene un sentido de compra o venta conocido", trigger.Tag, trigger.TagAction))
 	}
 	if trigger.MaxCandlestickQty < 1 {
 		problems = append(problems, fmt.Sprintf("%s: max_candlestick_qty debe ser al menos 1", trigger.Tag))

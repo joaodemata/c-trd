@@ -265,3 +265,41 @@ func TestNewAgentHistory(t *testing.T) {
 		t.Errorf("historial vacio = %+v", empty)
 	}
 }
+
+func TestNewAgentTriggerPerformancesActionDirection(t *testing.T) {
+	t.Parallel()
+
+	// El resultado depende del sentido de la accion (cmm.ActionIsLong), no solo de BUY y SELL. El precio sube 10%
+	tests := []struct {
+		tagAction string
+		want      *float64
+	}{
+		{cmm.ActionTagAccumulation, price(10)},
+		{cmm.ActionTagDca, price(10)},
+		{cmm.ActionTagHedging, price(10)},
+		{cmm.ActionTagPut, price(-10)},
+		{cmm.ActionTagToTheHell, price(-10)},
+		{"HOLD", nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.tagAction, func(t *testing.T) {
+			t.Parallel()
+
+			outcome := models.AgentOpportunityOutcome{
+				IDTrigger: primitive.NewObjectID(), TagTrigger: "T", TagAction: tt.tagAction, TagStatus: cmm.OpportunityStatusFinished.Tag,
+				PriceActiveOpportunity: price(100), PriceAchieved: price(110),
+			}
+			performances := models.NewAgentTriggerPerformances([]models.AgentOpportunityOutcome{outcome}, nil)
+
+			got := performances[0].AvgReturnPct
+			if tt.want == nil {
+				if got != nil || performances[0].Wins+performances[0].Losses != 0 {
+					t.Errorf("accion sin sentido: avgReturnPct = %v wins+losses = %d, se esperaba null y 0", got, performances[0].Wins+performances[0].Losses)
+				}
+				return
+			}
+			requireFloat(t, "avgReturnPct", got, *tt.want)
+		})
+	}
+}
