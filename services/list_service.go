@@ -919,8 +919,8 @@ func GetActiveUsersByIDsService(ids []primitive.ObjectID) ([]models.UsersModelTy
 }
 
 // GetAgentThesesService lista paginadas las tesis de la cola de los agentes, las mas antiguas primero (orden FIFO).
-// tagStatus vacio lista todas
-func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string) ([]models.AgentThesesModelType, int64, *cmm.ErrorHandler) {
+// tagStatus vacio lista todas; tagTypePrivilege filtra por el privilegio de quien la creo (super usuario o agente)
+func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string, TagTypePrivilege string) ([]models.AgentThesesModelType, int64, *cmm.ErrorHandler) {
 	result := make([]models.AgentThesesModelType, 0)
 	if Limit <= 0 {
 		Limit = 10
@@ -935,6 +935,9 @@ func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string)
 	filter := bson.M{"logical_delete": false}
 	if TagStatus != "" {
 		filter["tag_status"] = TagStatus
+	}
+	if TagTypePrivilege != "" {
+		filter["tag_type_privilege"] = TagTypePrivilege
 	}
 	if Search != "" {
 		regexPattern := primitive.Regex{Pattern: regexp.QuoteMeta(Search), Options: "i"}
@@ -969,6 +972,95 @@ func GetAgentThesesService(Limit int, Page int, Search string, TagStatus string)
 	}
 
 	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// CountAgentThesesByOwnerSinceService cuenta las tesis no borradas que creo el usuario desde since (cupo semanal del
+// usuario agente)
+func CountAgentThesesByOwnerSinceService(idUser primitive.ObjectID, since time.Time) (int64, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"id_user": idUser, "created_date": bson.M{"$gte": since}, "logical_delete": false}
+	total, err := models.AgentThesesModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return 0, cmm.NewErrorHandler(err, "Error contando las tesis del usuario", cmm.LevelDatabase, "SLISE083")
+	}
+
+	return total, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentProposalsService lista paginadas las propuestas de los agentes, las mas recientes primero. tagType y
+// tagStatus vacios no filtran
+func GetAgentProposalsService(Limit int, Page int, Search string, TagType string, TagStatus string) ([]models.AgentProposalsModelType, int64, *cmm.ErrorHandler) {
+	result := make([]models.AgentProposalsModelType, 0)
+	if Limit <= 0 {
+		Limit = 10
+	}
+	if Page <= 0 {
+		Page = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"logical_delete": false}
+	if TagType != "" {
+		filter["tag_type"] = TagType
+	}
+	if TagStatus != "" {
+		filter["tag_status"] = TagStatus
+	}
+	if Search != "" {
+		regexPattern := primitive.Regex{Pattern: regexp.QuoteMeta(Search), Options: "i"}
+		filter["$or"] = []bson.M{
+			{"title": regexPattern},
+			{"rationale": regexPattern},
+		}
+	}
+
+	totalDocs, err := models.AgentProposalsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error contando las propuestas", cmm.LevelDatabase, "SLISE084")
+	}
+	if totalDocs == 0 {
+		return result, 0, cmm.NewEmptyErrorHandler()
+	}
+
+	opts := options.Find().
+		SetSkip(int64((Page - 1) * Limit)).
+		SetLimit(int64(Limit)).
+		SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}})
+
+	cursor, err := models.AgentProposalsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error consultando las propuestas", cmm.LevelDatabase, "SLISE085")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error decodificando las propuestas", cmm.LevelDatabase, "SLISE086")
+	}
+
+	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentProposalService busca una propuesta no borrada por su ID. Si no existe retorna la propuesta vacia sin error
+func GetAgentProposalService(idProposal primitive.ObjectID) (models.AgentProposalsModelType, *cmm.ErrorHandler) {
+	var result models.AgentProposalsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	err := models.AgentProposalsModel.FindOne(ctx, bson.M{"_id": idProposal, "logical_delete": false}).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE087")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
 }
 
 // GetAgentThesisService busca una tesis no borrada por su ID. Si no existe retorna la tesis vacia sin error
@@ -1966,4 +2058,313 @@ func GetNotificationsService(Limit int, Page int, Search string, StartDate time.
 	}
 
 	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentSignalConditionsService condiciones que evalua el cron (STATUS-ACTIVE y STATUS-INACTIVE): id -> tag. Son las
+// que tienen evaluaciones para las señales del snapshot de los agentes
+func GetAgentSignalConditionsService() (map[primitive.ObjectID]string, *cmm.ErrorHandler) {
+	result := map[primitive.ObjectID]string{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"logical_delete": false,
+		"tag_status":     bson.M{"$in": []string{cmm.GenericStatusActive.Tag, cmm.GenericStatusInactive.Tag}},
+	}
+	opts := options.Find().SetProjection(bson.M{"_id": 1, "tag": 1})
+
+	cursor, err := models.ConditionsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando las condiciones de las señales", cmm.LevelDatabase, "SLISE088")
+	}
+	defer cursor.Close(ctx)
+
+	var conditions []struct {
+		ID  primitive.ObjectID `bson:"_id"`
+		Tag string             `bson:"tag"`
+	}
+	if err = cursor.All(ctx, &conditions); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando las condiciones de las señales", cmm.LevelDatabase, "SLISE089")
+	}
+	for _, condition := range conditions {
+		result[condition.ID] = condition.Tag
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentSignalDaysService evaluaciones de las condiciones desde since, agrupadas por condicion y dia (UTC): cuantas
+// hubo, cuantas fallaron, cuantas se cumplieron y la ultima lectura correcta del dia. Usa el indice
+// idx_condition_evaluations_condition_executed (id_condition + executed_at)
+func GetAgentSignalDaysService(idConditions []primitive.ObjectID, since time.Time) ([]models.AgentSignalDay, *cmm.ErrorHandler) {
+	result := make([]models.AgentSignalDay, 0)
+	if len(idConditions) == 0 {
+		return result, cmm.NewEmptyErrorHandler()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	// La ultima lectura correcta del dia: $max compara los documentos por su primer campo (executed_at) y las
+	// evaluaciones fallidas aportan null, que es menor que cualquier documento
+	lastReading := bson.M{"$cond": bson.A{
+		"$evaluated",
+		bson.D{{Key: "executed_at", Value: "$executed_at"}, {Key: "value", Value: "$value"}, {Key: "as_of", Value: "$as_of"}, {Key: "accepted", Value: "$accepted"}},
+		nil,
+	}}
+	pipeline := mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{
+			"id_condition":   bson.M{"$in": idConditions},
+			"executed_at":    bson.M{"$gte": since},
+			"logical_delete": false,
+		}}},
+		{{Key: "$sort", Value: bson.D{{Key: "id_condition", Value: 1}, {Key: "executed_at", Value: 1}}}},
+		{{Key: "$group", Value: bson.M{
+			"_id": bson.M{
+				"id_condition": "$id_condition",
+				"day":          bson.M{"$dateTrunc": bson.M{"date": "$executed_at", "unit": "day"}},
+			},
+			"evaluations":              bson.M{"$sum": 1},
+			"failures":                 bson.M{"$sum": bson.M{"$cond": bson.A{"$evaluated", 0, 1}}},
+			"accepted_count":           bson.M{"$sum": bson.M{"$cond": bson.A{"$accepted", 1, 0}}},
+			"last_executed_at":         bson.M{"$last": "$executed_at"},
+			"last_evaluated":           bson.M{"$last": "$evaluated"},
+			"last_error_tracking_code": bson.M{"$last": "$error_tracking_code"},
+			"last_reading":             bson.M{"$max": lastReading},
+		}}},
+		{{Key: "$addFields", Value: bson.M{"id_condition": "$_id.id_condition", "day": "$_id.day"}}},
+	}
+
+	cursor, err := models.ConditionEvaluationsModel.Aggregate(ctx, pipeline)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando las evaluaciones de las señales", cmm.LevelDatabase, "SLISE090")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando las evaluaciones de las señales", cmm.LevelDatabase, "SLISE091")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentOpportunityOutcomesService oportunidades cerradas (FINISHED, EXPIRED y CANCELED) actualizadas desde since,
+// solo los campos que resume el rendimiento del snapshot de los agentes
+func GetAgentOpportunityOutcomesService(since time.Time) ([]models.AgentOpportunityOutcome, *cmm.ErrorHandler) {
+	result := make([]models.AgentOpportunityOutcome, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"logical_delete":  false,
+		"last_updated_at": bson.M{"$gte": since},
+		"tag_status": bson.M{"$in": []string{
+			cmm.OpportunityStatusFinished.Tag, cmm.OpportunityStatusExpired.Tag, cmm.OpportunityStatusCanceled.Tag,
+		}},
+	}
+	opts := options.Find().
+		SetProjection(bson.M{
+			"id_trigger": 1, "tag_trigger": 1, "tag_asset": 1, "tag_action": 1, "tag_status": 1,
+			"price_active_opportunity": 1, "price_achieved": 1, "tag_cancel_reason": 1,
+		}).
+		SetLimit(cmm.AgentSnapshotMaxOpportunities)
+
+	cursor, err := models.OpportunitiesModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando las oportunidades cerradas", cmm.LevelDatabase, "SLISE092")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando las oportunidades cerradas", cmm.LevelDatabase, "SLISE093")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentLatestBacktestsService ultimo backtest exitoso de cada trigger (sin las operaciones)
+func GetAgentLatestBacktestsService() ([]models.AgentBacktestRow, *cmm.ErrorHandler) {
+	result := make([]models.AgentBacktestRow, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	pipeline := mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"logical_delete": false, "tag_status": cmm.BacktestRunStatusSuccess.Tag}}},
+		{{Key: "$sort", Value: bson.D{{Key: "created_date", Value: -1}}}},
+		{{Key: "$group", Value: bson.M{
+			"_id":                       "$id_trigger",
+			"tag_trigger":               bson.M{"$first": "$tag_trigger"},
+			"tag_asset":                 bson.M{"$first": "$tag_asset"},
+			"tag_action":                bson.M{"$first": "$tag_action"},
+			"tag_candlestick_timeframe": bson.M{"$first": "$tag_candlestick_timeframe"},
+			"dataset_first_bar_at":      bson.M{"$first": "$dataset_first_bar_at"},
+			"dataset_last_bar_at":       bson.M{"$first": "$dataset_last_bar_at"},
+			"finished_at":               bson.M{"$first": "$finished_at"},
+			"results":                   bson.M{"$first": "$results"},
+		}}},
+	}
+
+	cursor, err := models.BacktestRunsModel.Aggregate(ctx, pipeline)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando los backtests de los triggers", cmm.LevelDatabase, "SLISE094")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando los backtests de los triggers", cmm.LevelDatabase, "SLISE095")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentHistoryThesesService tesis creadas desde since y las que siguen en cola (PENDING o PROCESSING) aunque sean
+// mas antiguas, las mas recientes primero (maximo cmm.AgentSnapshotMaxHistory)
+func GetAgentHistoryThesesService(since time.Time) ([]models.AgentThesesModelType, *cmm.ErrorHandler) {
+	result := make([]models.AgentThesesModelType, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"logical_delete": false,
+		"$or": []bson.M{
+			{"created_date": bson.M{"$gte": since}},
+			{"tag_status": bson.M{"$in": []string{cmm.AgentThesisStatusPending.Tag, cmm.AgentThesisStatusProcessing.Tag}}},
+		},
+	}
+	opts := options.Find().
+		SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(cmm.AgentSnapshotMaxHistory)
+
+	cursor, err := models.AgentThesesModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando el historial de tesis", cmm.LevelDatabase, "SLISE096")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando el historial de tesis", cmm.LevelDatabase, "SLISE097")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentHistoryRunsService corridas iniciadas desde since, sin los pasos de los agentes, las mas recientes primero
+// (maximo cmm.AgentSnapshotMaxHistory)
+func GetAgentHistoryRunsService(since time.Time) ([]models.AgentRunsModelType, *cmm.ErrorHandler) {
+	result := make([]models.AgentRunsModelType, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"logical_delete": false, "started_at": bson.M{"$gte": since}}
+	opts := options.Find().
+		SetProjection(bson.M{"steps": 0}).
+		SetSort(bson.D{{Key: "started_at", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(cmm.AgentSnapshotMaxHistory)
+
+	cursor, err := models.AgentRunsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando el historial de corridas", cmm.LevelDatabase, "SLISE098")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando el historial de corridas", cmm.LevelDatabase, "SLISE099")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentHistoryProposalsService propuestas creadas desde since y las pendientes aunque sean mas antiguas, sin
+// payload, evidencia ni spec, las mas recientes primero (maximo cmm.AgentSnapshotMaxHistory)
+func GetAgentHistoryProposalsService(since time.Time) ([]models.AgentProposalsModelType, *cmm.ErrorHandler) {
+	result := make([]models.AgentProposalsModelType, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"logical_delete": false,
+		"$or": []bson.M{
+			{"created_date": bson.M{"$gte": since}},
+			{"tag_status": cmm.AgentProposalStatusPending.Tag},
+		},
+	}
+	opts := options.Find().
+		SetProjection(bson.M{"payload": 0, "evidence": 0, "spec": 0}).
+		SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(cmm.AgentSnapshotMaxHistory)
+
+	cursor, err := models.AgentProposalsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando el historial de propuestas", cmm.LevelDatabase, "SLISE100")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando el historial de propuestas", cmm.LevelDatabase, "SLISE101")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentTriggerVersionsService todas las versiones (tambien las borradas) de los triggers de idTriggers: busca la
+// raiz de cada uno y luego la raiz y sus reemplazos. Sirve para sumar el rendimiento de un trigger editado
+func GetAgentTriggerVersionsService(idTriggers []primitive.ObjectID) ([]models.AgentTriggerVersion, *cmm.ErrorHandler) {
+	result := make([]models.AgentTriggerVersion, 0)
+	if len(idTriggers) == 0 {
+		return result, cmm.NewEmptyErrorHandler()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	projection := options.Find().SetProjection(bson.M{
+		"_id": 1, "id_reference_root": 1, "tag": 1, "tag_asset": 1, "tag_action": 1, "logical_delete": 1, "created_date": 1,
+	})
+
+	// A. Raiz de cada trigger
+	cursor, err := models.TriggersModel.Find(ctx, bson.M{"_id": bson.M{"$in": idTriggers}}, projection)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando los triggers del rendimiento", cmm.LevelDatabase, "SLISE102")
+	}
+	var triggers []models.AgentTriggerVersion
+	errDecode := cursor.All(ctx, &triggers)
+	cursor.Close(ctx)
+	if errDecode != nil {
+		return result, cmm.NewErrorHandler(errDecode, "Error decodificando los triggers del rendimiento", cmm.LevelDatabase, "SLISE103")
+	}
+
+	roots := make([]primitive.ObjectID, 0, len(triggers))
+	for _, trigger := range triggers {
+		if trigger.IdReferenceRoot != nil {
+			roots = append(roots, *trigger.IdReferenceRoot)
+			continue
+		}
+		roots = append(roots, trigger.ID)
+	}
+	if len(roots) == 0 {
+		return result, cmm.NewEmptyErrorHandler()
+	}
+
+	// B. La raiz y todos sus reemplazos
+	filter := bson.M{"$or": []bson.M{
+		{"_id": bson.M{"$in": roots}},
+		{"id_reference_root": bson.M{"$in": roots}},
+	}}
+	cursor, err = models.TriggersModel.Find(ctx, filter, projection)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando las versiones de los triggers", cmm.LevelDatabase, "SLISE104")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando las versiones de los triggers", cmm.LevelDatabase, "SLISE105")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
 }

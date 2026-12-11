@@ -338,3 +338,88 @@ func TestListUsersFormatValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestListAgentThesesAndProposalsFormatValidate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		middleware func(http.Handler) http.Handler
+		query      string
+		wantNext   bool
+	}{
+		{"tesis sin filtros", fv.ListAgentThesesFormatValidate, "", true},
+		{"tesis del agente", fv.ListAgentThesesFormatValidate, "?tagTypePrivilege=AGENT", true},
+		{"tesis del super usuario pendientes", fv.ListAgentThesesFormatValidate, "?tagTypePrivilege=SUPER_USER&tagStatus=THESIS-PENDING", true},
+		{"tesis de usuario generico", fv.ListAgentThesesFormatValidate, "?tagTypePrivilege=GENERIC_USER", false},
+		{"propuestas sin filtros", fv.ListAgentProposalsFormatValidate, "", true},
+		{"propuestas pendientes de callback", fv.ListAgentProposalsFormatValidate, "?tagType=PROPOSAL-CALLBACK&tagStatus=PROPOSAL-PENDING", true},
+		{"propuestas tipo desconocido", fv.ListAgentProposalsFormatValidate, "?tagType=CALLBACK", false},
+		{"propuestas status desconocido", fv.ListAgentProposalsFormatValidate, "?tagStatus=PENDING", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequest(http.MethodGet, "/list"+tt.query, nil)
+			rec := httptest.NewRecorder()
+			spy := &testutil.NextSpy{}
+
+			tt.middleware(spy).ServeHTTP(rec, req)
+
+			if spy.Called != tt.wantNext {
+				t.Fatalf("next llamado = %v, se esperaba %v (body: %s)", spy.Called, tt.wantNext, rec.Body.String())
+			}
+			if !tt.wantNext {
+				if res := testutil.DecodeResponse(t, rec); res.Tracking != "CC003" {
+					t.Errorf("tracking = %s, se esperaba CC003", res.Tracking)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentSnapshotFormatValidate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		query    string
+		wantNext bool
+		wantDays int
+	}{
+		{"minimo", "?days=7", true, 7},
+		{"historial", "?days=180", true, 180},
+		{"maximo", "?days=365", true, 365},
+		{"sin query", "", false, 0},
+		{"menos de una semana", "?days=6", false, 0},
+		{"mas de un año", "?days=366", false, 0},
+		{"no numerico", "?days=abc", false, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequest(http.MethodGet, "/list/agent_signals"+tt.query, nil)
+			rec := httptest.NewRecorder()
+			spy := &testutil.NextSpy{}
+
+			fv.AgentSnapshotFormatValidate(spy).ServeHTTP(rec, req)
+
+			if spy.Called != tt.wantNext {
+				t.Fatalf("next llamado = %v, se esperaba %v (body: %s)", spy.Called, tt.wantNext, rec.Body.String())
+			}
+			if !tt.wantNext {
+				return
+			}
+
+			payload, errCtx := cmm.GetFromRequestContext[*fv.AgentSnapshotFormat](spy.Request, "payload")
+			testutil.RequireEmptyError(t, errCtx)
+			if payload.Days != tt.wantDays {
+				t.Errorf("days = %d, se esperaba %d", payload.Days, tt.wantDays)
+			}
+		})
+	}
+}

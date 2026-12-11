@@ -15,6 +15,7 @@ func newTestThesis(t *testing.T) models.AgentThesesModelType {
 
 	thesis, err := models.NewAgentThesisModel(
 		"BTC en miedo extremo con soporte semanal, horizonte 3 meses",
+		"", "",
 		primitive.NewObjectID(), "ASSET-BTC", "Bitcoin",
 		primitive.NewObjectID(), "ACTION-BUY", "Compra",
 		testOwner,
@@ -38,5 +39,31 @@ func TestNewAgentThesisModel(t *testing.T) {
 	}
 	if thesis.IDUser != testOwner.IDUser || thesis.CreatedDate.IsZero() {
 		t.Errorf("dueño = %s, fecha = %v", thesis.IDUser.Hex(), thesis.CreatedDate)
+	}
+	if thesis.Rationale != "" || thesis.ProposedBy != "" {
+		t.Errorf("la tesis del super usuario no lleva rationale ni proposedBy: %q %q", thesis.Rationale, thesis.ProposedBy)
+	}
+}
+
+func TestNewAgentThesisModelFromAgent(t *testing.T) {
+	t.Parallel()
+
+	thesis, err := models.NewAgentThesisModel(
+		"Oro sube con la caida de los tipos reales, horizonte 6 meses",
+		"Los tipos reales a 10 años bajaron 40pb en el mes", "MACROECONOMIST",
+		primitive.NewObjectID(), "ASSET-GOLD", "Oro",
+		primitive.NewObjectID(), "ACTION-BUY", "Compra",
+		agentOwner,
+	)
+	testutil.RequireEmptyError(t, err)
+
+	if thesis.ProposedBy != "MACROECONOMIST" || thesis.Rationale == "" {
+		t.Errorf("tesis = %+v, debe guardar el rol y el razonamiento", thesis)
+	}
+	if !models.IsAgentOwner(thesis.RecordOwnerData) {
+		t.Error("el origen de la tesis se deduce del privilegio del dueño")
+	}
+	if thesis.TagStatus != cmm.AgentThesisStatusPending.Tag {
+		t.Errorf("status = %s, la tesis del agente tambien nace pendiente", thesis.TagStatus)
 	}
 }

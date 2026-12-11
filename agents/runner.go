@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	cmm "c_trd/common"
 	"c_trd/models"
@@ -29,8 +30,17 @@ type thesisRun struct {
 	idConditions []string
 }
 
-// Run toma hasta 5 tesis y las procesa en orden. Si Claude o c-trd fallan, la tesis actual y las que faltan vuelven
-// a la cola (requeue) para la siguiente semana
+// finishRunTimeout tiempo para cerrar una corrida aunque el limite total de la corrida ya haya vencido
+const finishRunTimeout = 30 * time.Second
+
+// finishContext contexto para cerrar corridas: no se cancela con el limite total (ctx) para que, si este vence, las
+// corridas queden cerradas y las tesis vuelvan a la cola en vez de quedar en RUN-RUNNING / THESIS-PROCESSING
+func finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), finishRunTimeout)
+}
+
+// Run toma hasta cmm.AgentThesesPerRun tesis y las procesa en orden. Si Claude o c-trd fallan, o se acaba el limite
+// total de la corrida, la tesis actual y las que faltan vuelven a la cola (requeue) para la siguiente semana
 func (r *Runner) Run(ctx context.Context) *cmm.ErrorHandler {
 	runs, err := r.Client.StartRun(ctx)
 	if !err.IsEmtpy() {
@@ -50,7 +60,10 @@ func (r *Runner) Run(ctx context.Context) *cmm.ErrorHandler {
 			return fatal
 		}
 
-		if errFinish := r.Client.FinishRun(ctx, finish); !errFinish.IsEmtpy() {
+		finishCtx, cancel := finishContext(ctx)
+		errFinish := r.Client.FinishRun(finishCtx, finish)
+		cancel()
+		if !errFinish.IsEmtpy() {
 			log.Printf("[AGENTS] No se pudo cerrar la corrida %s: %s", run.IDRun, errFinish.Message)
 			continue
 		}
@@ -70,7 +83,10 @@ func (r *Runner) requeueRemaining(ctx context.Context, runs []RunStart, cause *c
 			Error:      truncate("Corrida detenida, la tesis vuelve a la cola: "+cause.Message, 4000),
 			Requeue:    true,
 		}
-		if err := r.Client.FinishRun(ctx, finish); !err.IsEmtpy() {
+		finishCtx, cancel := finishContext(ctx)
+		err := r.Client.FinishRun(finishCtx, finish)
+		cancel()
+		if !err.IsEmtpy() {
 			log.Printf("[AGENTS] No se pudo devolver la tesis de la corrida %s: %s", run.IDRun, err.Message)
 		}
 	}

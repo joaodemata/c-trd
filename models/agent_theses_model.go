@@ -10,11 +10,16 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 )
 
-// AgentThesesModelType idea de inversion que el super usuario deja en la cola de los agentes. Cada jueves en la noche la corrida
-// toma las AgentThesesPerRun mas antiguas pendientes (FIFO) y el resto espera a la siguiente semana
+// AgentThesesModelType idea de inversion en la cola de los agentes. La crea el super usuario o la empresa de agentes
+// (usuario agente, con rationale y proposed_by); el origen se sabe por el privilegio del dueño. Cada jueves en la noche
+// la corrida toma las AgentThesesPerRun mas antiguas pendientes (FIFO, sin prioridad por origen) y el resto espera a la
+// siguiente semana
 type AgentThesesModelType struct {
 	ID     primitive.ObjectID `bson:"_id,omitempty" json:"id,omitempty"`
 	Thesis string             `bson:"thesis" json:"thesis" description:"Idea de inversion, horizonte y contexto en texto libre"`
+	// Solo en las tesis de la empresa de agentes, vacios en las del super usuario
+	Rationale  string `bson:"rationale" json:"rationale" description:"Por que la empresa de agentes propone la tesis y con que evidencia"`
+	ProposedBy string `bson:"proposed_by" json:"proposedBy" description:"Rol del agente que la propuso (ej: MACROECONOMIST)"`
 	// Asset
 	IDAsset  primitive.ObjectID `bson:"id_asset" json:"idAsset"`
 	TagAsset string             `bson:"tag_asset" json:"tagAsset"`
@@ -29,7 +34,7 @@ type AgentThesesModelType struct {
 	Status    string             `bson:"status" json:"status"`
 	// Momento en que una corrida la tomo, null si nunca se tomo. Sirve para recuperar tesis de corridas que fallaron
 	ClaimedAt *time.Time `bson:"claimed_at" json:"claimedAt" description:"Momento en que una corrida la tomo"`
-	// Usuario que la creo (super usuario)
+	// Usuario que la creo (super usuario o agente)
 	RecordOwnerData `bson:",inline"`
 
 	// Common
@@ -50,6 +55,8 @@ var AgentThesesModel *mongo.Collection
 // NewAgentThesisModel crea una tesis pendiente en la cola de los agentes
 func NewAgentThesisModel(
 	thesis string,
+	// --- Empresa de agentes (vacios si la crea el super usuario) ---
+	rationale, proposedBy string,
 	// --- Asset ---
 	idAsset primitive.ObjectID, tagAsset, asset string,
 	// --- Action ---
@@ -62,6 +69,8 @@ func NewAgentThesisModel(
 	return AgentThesesModelType{
 		ID:              primitive.NewObjectID(),
 		Thesis:          thesis,
+		Rationale:       rationale,
+		ProposedBy:      proposedBy,
 		IDAsset:         idAsset,
 		TagAsset:        tagAsset,
 		Asset:           asset,
