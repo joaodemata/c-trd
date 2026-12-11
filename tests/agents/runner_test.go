@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"c_trd/agents"
 	cmm "c_trd/common"
@@ -385,6 +386,33 @@ func TestRunnerNeedsInput(t *testing.T) {
 }
 
 // TestRunnerClaudeFailureRequeues: si Claude falla (ej: se acabo el uso) la tesis vuelve a la cola y Run retorna el error
+// blockingLLM espera a que venza el limite de la corrida, como claude -p cuando lo corta el contexto
+type blockingLLM struct{}
+
+func (blockingLLM) Complete(ctx context.Context, systemPrompt string, input string) (string, *cmm.ErrorHandler) {
+	<-ctx.Done()
+	return "", cmm.NewErrorHandler(ctx.Err(), "claude -p cortado por el limite de la corrida", cmm.LevelFatal, "AGTEST004")
+}
+
+// TestRunnerDeadlineRequeues: si vence el limite total de la corrida, la tesis igual se cierra como FAILED y vuelve a
+// la cola (antes el cierre usaba el contexto vencido y la corrida quedaba en RUN-RUNNING)
+func TestRunnerDeadlineRequeues(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeCtrd{conditions: []map[string]any{}}
+	runner, _ := newRunner(t, fake, blockingLLM{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	testutil.RequireTrackingCode(t, runner.Run(ctx), "AGTEST004")
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.finishes) != 1 || !fake.finishes[0].Requeue || fake.finishes[0].TagStatus != cmm.AgentRunStatusFailed.Tag {
+		t.Fatalf("cierre = %+v, se esperaba FAILED con requeue", fake.finishes)
+	}
+}
+
 func TestRunnerClaudeFailureRequeues(t *testing.T) {
 	t.Parallel()
 

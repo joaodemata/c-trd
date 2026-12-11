@@ -35,7 +35,8 @@ func main() {
 		log.Fatal("[AGENTS] CTRD_AGENT_MAX_ATTEMPTS debe ser un numero entre 1 y 5")
 	}
 
-	// Limite total de la corrida: 5 tesis con sus reintentos
+	// Limite total de la corrida: cmm.AgentThesesPerRun tesis con sus reintentos. Si vence, las tesis que faltan
+	// vuelven a la cola
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
 	defer cancel()
 
