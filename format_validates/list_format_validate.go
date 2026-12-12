@@ -71,6 +71,15 @@ type ListAgentRunsFormat struct {
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
 var ListAgentRunsFormatValidate = common.FormatValidateMiddlewareWithKey[ListAgentRunsFormat]("filters")
 
+// ListAgentCompanyRunsFormat filtros propios del listado de corridas de la empresa de agentes, se concatena con
+// cmm.PaginationFormatValidate
+type ListAgentCompanyRunsFormat struct {
+	TagStatus string `json:"tagStatus" in:"query" validate:"omitempty,oneof=RUN-SUCCESS RUN-FAILED"`
+}
+
+// Se inyecta en "filters" porque "payload" lo ocupa la paginacion
+var ListAgentCompanyRunsFormatValidate = common.FormatValidateMiddlewareWithKey[ListAgentCompanyRunsFormat]("filters")
+
 // ListAgentProposalsFormat filtros propios del listado de propuestas de los agentes, se concatena con
 // cmm.PaginationFormatValidate
 type ListAgentProposalsFormat struct {

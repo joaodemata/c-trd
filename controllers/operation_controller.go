@@ -3,8 +3,10 @@ package controllers
 import (
 	fv "c_trd/format_validates"
 	"c_trd/models"
+	"c_trd/notifications"
 	"c_trd/providers"
 	"c_trd/services"
+	"log"
 	"net/http"
 	"time"
 
@@ -631,6 +633,121 @@ func CreateAgentProposalController() http.HandlerFunc {
 		}
 
 		res.Send(http.StatusCreated, "SUCCESS", "Propuesta registrada, pendiente de revision", "COPR025", map[string]any{"idProposal": idProposal})
+	}
+}
+
+// CreateAgentCompanyRunController registra la corrida semanal de la empresa de agentes y deja el memo del CEO como
+// notificacion del super usuario
+func CreateAgentCompanyRunController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.CreateAgentCompanyRunFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		idTheses := make([]primitive.ObjectID, 0, len(payload.Theses))
+		for _, idHex := range payload.Theses {
+			id, err := cmm.ParseHexToObjectId(idHex)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			idTheses = append(idTheses, id)
+		}
+
+		idProposals := make([]primitive.ObjectID, 0, len(payload.Proposals))
+		for _, idHex := range payload.Proposals {
+			id, err := cmm.ParseHexToObjectId(idHex)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			idProposals = append(idProposals, id)
+		}
+
+		ideas := make([]models.AgentCompanyIdea, 0, len(payload.Ideas))
+		for _, idea := range payload.Ideas {
+			ideas = append(ideas, models.AgentCompanyIdea{
+				IdeaID: idea.IdeaId, Role: idea.Role, Kind: idea.Kind,
+				Title: idea.Title, Rationale: idea.Rationale, Confidence: idea.Confidence,
+			})
+		}
+
+		discarded := make([]models.AgentCompanyDiscard, 0, len(payload.Discarded))
+		for _, discard := range payload.Discarded {
+			discarded = append(discarded, models.AgentCompanyDiscard{IdeaID: discard.IdeaId, Reason: discard.Reason})
+		}
+
+		now := time.Now().UTC()
+		steps := make([]models.AgentRunStep, 0, len(payload.Steps))
+		for _, step := range payload.Steps {
+			output := step.Output
+			if output == nil {
+				output = map[string]any{}
+			}
+			problems := step.Problems
+			if problems == nil {
+				problems = []string{}
+			}
+			steps = append(steps, models.AgentRunStep{Agent: step.Agent, Attempt: step.Attempt, Output: output, Problems: problems, CreatedAt: now})
+		}
+
+		// El format validate solo acepta RUN-SUCCESS y RUN-FAILED
+		status := cmm.AgentRunStatusFailed
+		if payload.TagStatus == cmm.AgentRunStatusSuccess.Tag {
+			status = cmm.AgentRunStatusSuccess
+		}
+
+		companyRun, err := models.NewAgentCompanyRunModel(status, models.AgentCompanyRunData{
+			Memo: payload.Memo, Ideas: ideas, Discarded: discarded, IDTheses: idTheses, IDProposals: idProposals,
+			Errors: payload.Errors, Steps: steps, StartedAt: payload.StartedAt,
+		}, authSession.RecordOwnerData)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		idCompanyRun, err := services.CreateAgentCompanyRunService(companyRun)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		// Notificamos el memo en una go rutina. Si falla solo se registra en el log: el memo ya quedo en la corrida
+		if companyRun.TagStatus == cmm.AgentRunStatusSuccess.Tag {
+			go func(companyRun models.AgentCompanyRunsModelType) {
+				superUser, err := services.GetSuperUserRecipientService()
+				if !err.IsEmtpy() {
+					log.Printf("No se notifico el memo de la corrida %s: %v", companyRun.ID.Hex(), err)
+					return
+				}
+				if superUser.ID.IsZero() {
+					log.Printf("No se notifico el memo de la corrida %s: no hay super usuario activo", companyRun.ID.Hex())
+					return
+				}
+
+				notification, err := notifications.NewCompanyMemoNotification(companyRun, superUser)
+				if !err.IsEmtpy() {
+					log.Printf("No se notifico el memo de la corrida %s: %v", companyRun.ID.Hex(), err)
+					return
+				}
+
+				if err := services.CreateNotificationService(notification); !err.IsEmtpy() {
+					log.Printf("No se notifico el memo de la corrida %s: %v", companyRun.ID.Hex(), err)
+				}
+			}(companyRun)
+		}
+
+		res.Send(http.StatusCreated, "SUCCESS", "Corrida de la empresa de agentes registrada", "COPR027", map[string]any{"idCompanyRun": idCompanyRun})
 	}
 }
 

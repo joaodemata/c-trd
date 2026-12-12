@@ -50,6 +50,45 @@ func NewOpportunityNotification(opportunity models.OpportunitiesModelType, owner
 	return notification, cmm.NewEmptyErrorHandler()
 }
 
+// NewCompanyMemoNotification arma la notificacion del memo semanal del CEO de la empresa de agentes para el super
+// usuario. Si tiene chat_id de telegram es de tipo AGENT_RUN (pendiente de envio), si no es de tipo FRONTEND. La llave de
+// deduplicacion es <idCompanyRun>:COMPANY_MEMO
+func NewCompanyMemoNotification(companyRun models.AgentCompanyRunsModelType, superUser models.UsersModelType) (models.NotificationsModelType, *cmm.ErrorHandler) {
+	typeNotification := cmm.NotificationTypeFrontend
+	destination := ""
+	if superUser.Config.TelegramChatID != nil {
+		typeNotification = cmm.NotificationTypeAgentRun
+		destination = strconv.FormatInt(*superUser.Config.TelegramChatID, 10)
+	}
+
+	notification, err := models.NewNotificationModel(typeNotification, models.NotificationData{
+		IDUser:      superUser.ID,
+		Destination: destination,
+		Message:     companyMemoMessage(companyRun),
+		DedupKey:    companyRun.ID.Hex() + ":COMPANY_MEMO",
+	})
+	if !err.IsEmtpy() {
+		return notification, err
+	}
+
+	return notification, cmm.NewEmptyErrorHandler()
+}
+
+// companyMemoMessage memo del CEO con lo que se creo de verdad: el memo se escribe antes de crear las tesis y las
+// propuestas, y c-trd puede rechazar alguna
+func companyMemoMessage(companyRun models.AgentCompanyRunsModelType) string {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "🏢 Memo de la empresa de agentes\n")
+	fmt.Fprintf(&b, "Tesis en cola: %d · Propuestas por revisar: %d\n", len(companyRun.IDTheses), len(companyRun.IDProposals))
+	if len(companyRun.Errors) > 0 {
+		fmt.Fprintf(&b, "⚠️ Problemas en la corrida: %d (detalle en la corrida)\n", len(companyRun.Errors))
+	}
+	fmt.Fprintf(&b, "\n%s", companyRun.Memo)
+
+	return truncateMessage(b.String())
+}
+
 // IsTelegramConfigured indica si hay token del bot de telegram. Sin token el cronjob no intenta enviar, asi las
 // notificaciones no gastan intentos
 func IsTelegramConfigured() bool {

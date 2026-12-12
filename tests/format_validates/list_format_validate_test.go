@@ -356,6 +356,8 @@ func TestListAgentThesesAndProposalsFormatValidate(t *testing.T) {
 		{"propuestas pendientes de callback", fv.ListAgentProposalsFormatValidate, "?tagType=PROPOSAL-CALLBACK&tagStatus=PROPOSAL-PENDING", true},
 		{"propuestas tipo desconocido", fv.ListAgentProposalsFormatValidate, "?tagType=CALLBACK", false},
 		{"propuestas status desconocido", fv.ListAgentProposalsFormatValidate, "?tagStatus=PENDING", false},
+		{"corridas de la empresa fallidas", fv.ListAgentCompanyRunsFormatValidate, "?tagStatus=RUN-FAILED", true},
+		{"corridas de la empresa en ejecucion", fv.ListAgentCompanyRunsFormatValidate, "?tagStatus=RUN-RUNNING", false},
 	}
 
 	for _, tt := range tests {

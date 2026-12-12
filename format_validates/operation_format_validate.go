@@ -179,6 +179,46 @@ type CreateAgentProposalFormat struct {
 
 var CreateAgentProposalFormatValidate = common.FormatValidateMiddleware[CreateAgentProposalFormat]
 
+// AgentCompanyStepFormat un intento de un analista o del CEO
+type AgentCompanyStepFormat struct {
+	Agent    string         `json:"agent" validate:"required,oneof=MACROECONOMIST TREND_ANALYST FINANCIAL_ANALYST CEO"`
+	Attempt  int            `json:"attempt" validate:"required,min=1,max=10"`
+	Output   map[string]any `json:"output"`
+	Problems []string       `json:"problems" validate:"omitempty,max=100,dive,max=4000"`
+}
+
+// AgentCompanyIdeaFormat resumen de una idea de un analista
+type AgentCompanyIdeaFormat struct {
+	IdeaId     string `json:"ideaId" validate:"required,max=50"`
+	Role       string `json:"role" validate:"required,oneof=MACROECONOMIST TREND_ANALYST FINANCIAL_ANALYST"`
+	Kind       string `json:"kind" validate:"required,max=50"`
+	Title      string `json:"title" validate:"required,max=200"`
+	Rationale  string `json:"rationale" validate:"required,max=4000"`
+	Confidence string `json:"confidence" validate:"required,oneof=LOW MEDIUM HIGH"`
+}
+
+// AgentCompanyDiscardFormat idea que descarto el CEO
+type AgentCompanyDiscardFormat struct {
+	IdeaId string `json:"ideaId" validate:"required,max=50"`
+	Reason string `json:"reason" validate:"required,max=500"`
+}
+
+// CreateAgentCompanyRunFormat resultado de la corrida semanal de la empresa de agentes. memo es obligatorio si termino
+// bien: es lo que se envia al super usuario
+type CreateAgentCompanyRunFormat struct {
+	TagStatus string                      `json:"tagStatus" validate:"required,oneof=RUN-SUCCESS RUN-FAILED"`
+	StartedAt time.Time                   `json:"startedAt" validate:"required"`
+	Memo      string                      `json:"memo" validate:"required_if=TagStatus RUN-SUCCESS,max=3500"`
+	Ideas     []AgentCompanyIdeaFormat    `json:"ideas" validate:"omitempty,max=50,dive"`
+	Discarded []AgentCompanyDiscardFormat `json:"discarded" validate:"omitempty,max=50,dive"`
+	Theses    []string                    `json:"theses" validate:"omitempty,max=20,unique,dive,mongodb"`
+	Proposals []string                    `json:"proposals" validate:"omitempty,max=20,unique,dive,mongodb"`
+	Errors    []string                    `json:"errors" validate:"omitempty,max=50,dive,max=4000"`
+	Steps     []AgentCompanyStepFormat    `json:"steps" validate:"omitempty,max=50,dive"`
+}
+
+var CreateAgentCompanyRunFormatValidate = common.FormatValidateMiddleware[CreateAgentCompanyRunFormat]
+
 // ReviewAgentProposalFormat aprobacion o rechazo de una propuesta pendiente. comment es obligatorio al rechazar
 type ReviewAgentProposalFormat struct {
 	IdProposal string `json:"idProposal" validate:"required,mongodb"`
