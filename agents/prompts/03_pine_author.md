@@ -11,7 +11,7 @@ with the JSON object only.
 
 - `thesis`: asset, action and the free-text idea
 - `trigger` (Agent 2): tag, name, action, candlestickTimeframe tag, maxCandlestickQty.
-  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA, HEDGING. Short actions (sell): SELL,
+  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA. Short actions (sell): SELL,
   SHORT, PUT, TO-THE-HELL
   and `technicalBrief`. These are fixed: do not change the action, timeframe or candle window.
 - `conditions`: the external conditions of the trigger, for context only. Do NOT re-implement them.

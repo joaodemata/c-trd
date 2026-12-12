@@ -224,8 +224,19 @@ conditions and the hook ignores those triggers until the super user approves the
 The runner is `cmd/agent_runner`. It is built into the API image and each deploy copies it to
 `/opt/ctrd/agents/bin/agent_runner-<env>` together with `deploy/agents/run_agents.sh`. A cron on the
 **host** runs it on Thursday night with Claude Code headless (`claude -p`), so it uses the remaining
-usage of the Claude plan. The agents have no tools: the runner sends them all the context and makes
-every call to the API as the `claude` user (privilege `AGENT`).
+usage of the Claude plan. The agents have no tools, except `WebSearch` for the macroeconomist and the
+trend analyst: the runner sends them all the context and makes every call to the API as the `claude`
+user (privilege `AGENT`).
+
+Each run has two steps:
+
+1. **Company** (at most 90 minutes): the macroeconomist, the trend analyst and the financial analyst
+   read the snapshot and propose ideas; the CEO picks at most 5 theses and 5 proposals and writes the
+   weekly memo. The result is stored in `agent_company_runs` and the memo is sent to the super user on
+   Telegram (or left as a `FRONTEND` notification if the user has no `chat_id`). An analyst that fails
+   is left out; if the CEO fails nothing is created and no memo is sent. Either way step 2 runs.
+2. **Theses**: the 10 oldest theses of the queue. The company's new ones are at the end, so they are
+   processed the same night only if there is room.
 
 **One-time host setup** (as your sudo user):
 
@@ -295,19 +306,40 @@ set -a; . /opt/ctrd/agents/env/dev.env; set +a
 wc -c ~/snapshot-dev.json        # at most 100000 bytes; "truncated" lists the parts that were cut
 ```
 
+**Company flags** (run the binary directly with the env file loaded, as above):
+
+| Flag | What it does |
+|---|---|
+| `-dry-run` | Only the company, creating nothing: prints the outputs of every agent as JSON. It does use the Claude plan |
+| `-company-only` | Only the company: creates its theses and proposals and sends the memo, without taking theses |
+| `-skip-company` | Only the theses queue, as before the company existed |
+
+```bash
+/opt/ctrd/agents/bin/agent_runner-dev -dry-run > ~/company-dev.json
+```
+
+Deploy the API before running the company: it needs the `/operation/create/agent_company_run` route.
+There is no script to run: the collection is created on the first insert and the `AGENT_RUN`
+notification type is already in `create_notification_catalogs.js`. Telegram messages are only sent by
+the environments with the cronjobs on.
+
 **Weekly flow** (super user):
 
 1. Queue the theses: `POST /operation/create/agent_thesis` (`idAsset`, `idAction`, `thesis`). List them
    with `GET /list/agent_theses` and remove a pending one with `PUT /operation/delete/agent_thesis`.
-2. Thursday night the runner processes the 10 oldest.
-3. Review: `GET /list/agent_runs` (each agent attempt, created condition ids and trigger id), then
+2. Thursday night the company adds its own and the runner processes the 10 oldest.
+3. Read the memo (`GET /list/agent_company_runs` also has the ideas, the discarded ones with the reason
+   and the errors) and review the proposals: `GET /list/agent_proposals?tagStatus=PROPOSAL-PENDING` and
+   `PUT /operation/review/agent_proposal`. A company thesis that ends in `RUN-NEEDS-INPUT` needs no
+   answer: the CEO reads the questions in the history the next week.
+4. Review the runs: `GET /list/agent_runs` (each agent attempt, created condition ids and trigger id), then
    `GET /list/triggers?tagStatus=STATUS-PENDING-FOR-APPROVE`, then `PUT /operation/review/trigger`
    and `PUT /operation/review/condition` with `decision` `APPROVE` or `REJECT` (`REJECT` requires a
    `comment`: it is stored in the run's `reviews` so the agents do not propose the same again). Approving a trigger
    also approves its pending conditions. Rejected records stay with `STATUS-NOT-APPROVED` (not
    deleted); a condition used by a trigger can only be rejected after rejecting the trigger, and a
    trigger with a rejected condition can't be approved.
-4. Create the TradingView alert with the trigger `code` and the webhook `https://<api>/hook/trigger`.
+5. Create the TradingView alert with the trigger `code` and the webhook `https://<api>/hook/trigger`.
 
 ## Webhook conditions
 
@@ -331,6 +363,46 @@ to the existing conditions:
 ```powershell
 mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/add_condition_webhook_ids.js
 ```
+
+## Telegram notifications
+
+Opportunity notifications (created and active) go to the owner's Telegram chat; users without a
+`chat_id` get a FRONTEND notification instead. Only environments with the cronjobs on (sandbox and
+prod) send them, every minute, up to 5 attempts each.
+
+1. **Catalogs** (once per environment, through the same tunnel as the super user):
+
+   ```powershell
+   mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/create_notification_catalogs.js
+   ```
+
+2. **Bot**: in Telegram, talk to `@BotFather`, `/newbot`, and keep the token. Put it in
+   `JM_CTRD_SECRET_TELEGRAM_BOT_TOKEN` of the local `.env` (so `generate_env_files.ps1` copies it) and,
+   on an already-deployed VPS, add the same line to `/opt/ctrd/env/sandbox.env` and `prod.env` by hand
+   (re-running the script would generate new Mongo passwords), then recreate the containers (`up -d`,
+   not `restart`, so they read the new env) from the runner checkout:
+
+   ```bash
+   cd /home/github-runner/actions-runner/_work/c-trd/c-trd/deploy
+   sudo docker compose up -d ctrd-sandbox ctrd-prod
+   ```
+
+   Without a token the cron logs
+   `No esta configurado JM_CTRD_SECRET_TELEGRAM_BOT_TOKEN` and sends nothing (no attempts are spent).
+
+3. **chat_id of each user**: the user opens the bot and sends `/start`; then read the id (never paste
+   this URL anywhere, it carries the token):
+
+   ```powershell
+   (Invoke-RestMethod "https://api.telegram.org/bot<token>/getUpdates").result.message.chat | Select-Object id, username
+   ```
+
+   Save it with `PUT /auth/update/me` or, as super user, `PUT /auth/update/user`. Both **replace** the
+   profile: send `email`, `name` and `lastName` too, or they are erased
+   (`{ "email": "...", "name": "...", "lastName": "...", "telegramChatId": 123456789 }`). Group chat ids
+   are negative; add the bot to the group first.
+
+Sandbox and prod share the bot, so a user with the same `chat_id` in both receives the messages of both.
 
 ## Backtesting
 

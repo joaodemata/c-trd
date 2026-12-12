@@ -21,6 +21,8 @@ const (
 	evidencePartAssets           = "assets"
 	evidencePartConditions       = "conditions"
 	evidencePartTriggers         = "triggers"
+	evidencePartCallbacks        = "callbacks"
+	evidencePartApis             = "apis"
 	evidencePartSignals          = "signals"
 	evidencePartPerformance      = "performance"
 	evidencePartHistoryTheses    = "history.theses"
@@ -30,6 +32,9 @@ const (
 
 // assetTagPattern tag de un asset nuevo (PROPOSAL-ASSET), como los existentes: BTC, XAU, BRK.B
 var assetTagPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.-]{0,19}$`)
+
+// memoLinkPattern enlaces en el memo: con esquema, www. o t.me
+var memoLinkPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|\bwww\.|\bt\.me/`)
 
 // snapshotIndex claves del snapshot para validar referencias y duplicados
 type snapshotIndex struct {
@@ -62,6 +67,12 @@ func newSnapshotIndex(snapshot Snapshot) snapshotIndex {
 	}
 	for _, trigger := range snapshot.Triggers {
 		add(evidencePartTriggers, trigger.Tag)
+	}
+	for _, callback := range snapshot.Callbacks {
+		add(evidencePartCallbacks, callback.ID)
+	}
+	for _, api := range snapshot.Apis {
+		add(evidencePartApis, api.Tag)
 	}
 	for _, signal := range snapshot.Signals {
 		add(evidencePartSignals, signal.TagCondition)
@@ -143,6 +154,10 @@ func ValidateCeoOutput(out CeoOutput, input CeoInput) []string {
 	index := newSnapshotIndex(input.Snapshot)
 
 	problems = append(problems, validateLength("memo", out.Memo, MinCeoMemo, MaxCeoMemo)...)
+	// El memo llega al super usuario por Telegram: no puede llevar enlaces que vengan de la web
+	if link := memoLinkPattern.FindString(out.Memo); link != "" {
+		problems = append(problems, fmt.Sprintf("memo: no puede llevar enlaces (%q)", link))
+	}
 	if len(out.Theses) > input.ThesesQuotaLeft {
 		problems = append(problems, fmt.Sprintf("theses: %d tesis, el cupo que queda esta semana es %d", len(out.Theses), input.ThesesQuotaLeft))
 	}
@@ -360,7 +375,7 @@ func validateAnalystEvidence(prefix string, evidence []AnalystEvidence, webAllow
 // isEvidencePart true si part es una parte del snapshot aunque venga vacia (sin claves que citar)
 func isEvidencePart(part string) bool {
 	switch part {
-	case evidencePartAssets, evidencePartConditions, evidencePartTriggers, evidencePartSignals, evidencePartPerformance,
+	case evidencePartAssets, evidencePartConditions, evidencePartTriggers, evidencePartCallbacks, evidencePartApis, evidencePartSignals, evidencePartPerformance,
 		evidencePartHistoryTheses, evidencePartHistoryRuns, evidencePartHistoryProposals:
 		return true
 	}

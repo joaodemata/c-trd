@@ -328,6 +328,34 @@ func ListAgentRunsController() http.HandlerFunc {
 	}
 }
 
+// ListAgentCompanyRunsController lista las corridas de la empresa de agentes (memo, ideas y descartes), las mas recientes
+// primero
+func ListAgentCompanyRunsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*cmm.PaginationFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE038", nil, err)
+			return
+		}
+
+		filters, err := cmm.GetFromRequestContext[*fv.ListAgentCompanyRunsFormat](r, "filters")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE039", nil, err)
+			return
+		}
+
+		companyRuns, total, err := services.GetAgentCompanyRunsService(payload.Limit, payload.Page, payload.Search, filters.TagStatus)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Listado de corridas de la empresa de agentes.", "CLIS023", map[string]any{"companyRuns": companyRuns, "page": total})
+	}
+}
+
 // ListPortfoliosController lista los portfolios del usuario de la sesion con la posicion de cada asset
 func ListPortfoliosController() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

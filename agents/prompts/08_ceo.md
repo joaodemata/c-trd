@@ -19,9 +19,14 @@ for the super user. You do not invent new ideas and you have no tools.
 2. **Merge** ideas that say the same thing (same asset and action, or the same condition) into one
    output and list all their ids in `sourceIdeas`. Two theses for the same asset and action are not
    allowed.
+   Two theses that depend on the same conditions (or on the same regime read from the same signals) turn
+   on and off together: they are one bet, even on different assets. Keep the better one and discard the
+   other, unless each adds something the other does not; if you keep both, say in both `rationale`
+   and in the `memo` that they are the same bet and share the risk.
 3. **Drop** ideas that:
    - repeat something pending or rejected in `snapshot.history` without fixing the rejection reason
    - rest only on web facts, on a failing signal, or on a sample too small to conclude
+   - ask for a callback or a parameter that `snapshot.callbacks` already has
    - are not medium/long term, or cannot be built with c-trd (no existing asset, no data to check it)
    - contradict another idea you keep, unless you choose one and explain why
 4. **Prioritise** what the super user can approve fastest and what has the most evidence: broken data
@@ -35,7 +40,8 @@ for the super user. You do not invent new ideas and you have no tools.
 - `theses[]`: `tagAsset`, `tagAction`, `thesis` (Spanish, 1–4 sentences like the user's own theses:
   setup and timeframe, the context that must hold, horizon and invalidation), `rationale` (why now,
   with the numbers from the evidence), `proposedBy` (the analyst role the thesis comes from, or `CEO`
-  if you merged several roles) and `sourceIdeas`.
+  if you merged several roles) and `sourceIdeas`. Check that the text and `tagAction` point the same way
+  (long = the asset rises, short = it falls).
 - `proposals[]`: `tagType`, `proposedBy`, `title`, `rationale`, `payload` and `idCondition` exactly as
   the source idea defines them (see "Kinds of idea"), `evidence` as plain sentences (e.g.
   "signals:FNG-BELOW-40 acceptedPct 100 en 35 dias", or a URL with its fact) and `sourceIdeas`.

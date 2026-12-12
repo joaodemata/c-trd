@@ -26,6 +26,8 @@ func operationRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Put("/operation/review/trigger", controllers.ReviewTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviewTriggerFormatValidate, dv.ReviewTriggerDataValidate)
 	// Propuestas de la empresa de agentes que no son tesis: las crea el agente y solo el super usuario las revisa
 	api.Post("/operation/create/agent_proposal", controllers.CreateAgentProposalController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeAgent.Tag), fv.CreateAgentProposalFormatValidate, dv.CreateAgentProposalDataValidate)
+	// Resultado de la corrida semanal de la empresa de agentes: guarda el memo del CEO y lo notifica al super usuario
+	api.Post("/operation/create/agent_company_run", controllers.CreateAgentCompanyRunController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeAgent.Tag), fv.CreateAgentCompanyRunFormatValidate)
 	api.Put("/operation/review/agent_proposal", controllers.ReviewAgentProposalController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.ReviewAgentProposalFormatValidate, dv.ReviewAgentProposalDataValidate)
 
 	// Eliminar (STATUS-DEAD, sin borrado logico) y revivir (super usuario). Eliminar una condicion elimina sus triggers y

@@ -9,6 +9,7 @@ import (
 
 	cmm "c_trd/common"
 	"c_trd/models"
+	"c_trd/providers"
 )
 
 // Snapshot semanal que leen los analistas y el CEO de la empresa de agentes (fase 0 del agent_runner). Se arma en Go,
@@ -34,7 +35,12 @@ const (
 	snapshotMinPerformance = 20
 	snapshotMinHistory     = 10
 	snapshotDescriptionMax = 300
+	// Las descripciones de los callbacks son largas y hay unos 60: basta con la primera parte
+	snapshotCallbackDescriptionMax = 120
 )
+
+// snapshotOptionsFree parametro de una API sin lista de valores permitidos
+const snapshotOptionsFree = "FREE"
 
 // Partes del snapshot que pueden quedar recortadas (Snapshot.Truncated)
 const (
@@ -89,6 +95,30 @@ type SnapshotTrigger struct {
 	IDConditions      []string `json:"idConditions"`
 }
 
+// SnapshotCallback callback registrado, para que los agentes no propongan uno que ya existe
+type SnapshotCallback struct {
+	ID             string   `json:"id"`
+	Description    string   `json:"description"`
+	ResponseFormat string   `json:"responseFormat"`
+	Parameters     []string `json:"parameters"`
+}
+
+// SnapshotApi API activa y los valores que acepta cada parametro (ej: las series de FRED permitidas)
+type SnapshotApi struct {
+	Tag            string                 `json:"tag"`
+	Name           string                 `json:"name"`
+	ResponseFormat string                 `json:"responseFormat"`
+	Parameters     []SnapshotApiParameter `json:"parameters"`
+}
+
+// SnapshotApiParameter allowed lista los valores permitidos; options dice si hay lista (STATIC), si la da otra API (API)
+// o si el valor es libre (FREE)
+type SnapshotApiParameter struct {
+	Name    string   `json:"name"`
+	Options string   `json:"options"`
+	Allowed []string `json:"allowed"`
+}
+
 // Snapshot datos que reciben los agentes de la fase 0
 type Snapshot struct {
 	GeneratedAt time.Time                        `json:"generatedAt"`
@@ -97,12 +127,14 @@ type Snapshot struct {
 	Assets      []SnapshotAsset                  `json:"assets"`
 	Conditions  []SnapshotCondition              `json:"conditions"`
 	Triggers    []SnapshotTrigger                `json:"triggers"`
+	Callbacks   []SnapshotCallback               `json:"callbacks"`
+	Apis        []SnapshotApi                    `json:"apis"`
 	Signals     []models.AgentSignalSummary      `json:"signals"`
 	Performance []models.AgentTriggerPerformance `json:"performance"`
 	History     models.AgentHistory              `json:"history"`
 }
 
-// BuildSnapshot arma el snapshot con la API de c-trd (7 a 9 peticiones) y lo recorta a SnapshotMaxBytes
+// BuildSnapshot arma el snapshot con la API de c-trd (8 a 10 peticiones) y lo recorta a SnapshotMaxBytes
 func BuildSnapshot(ctx context.Context, client *CtrdClient, now time.Time) (Snapshot, *cmm.ErrorHandler) {
 	assets, err := client.ListAssets(ctx)
 	if !err.IsEmtpy() {
@@ -115,6 +147,11 @@ func BuildSnapshot(ctx context.Context, client *CtrdClient, now time.Time) (Snap
 	}
 
 	triggers, err := client.ListActiveTriggers(ctx)
+	if !err.IsEmtpy() {
+		return Snapshot{}, err
+	}
+
+	apis, err := client.ListApis(ctx)
 	if !err.IsEmtpy() {
 		return Snapshot{}, err
 	}
@@ -141,6 +178,8 @@ func BuildSnapshot(ctx context.Context, client *CtrdClient, now time.Time) (Snap
 		Assets:      NewSnapshotAssets(assets),
 		Conditions:  NewSnapshotConditions(conditions),
 		Triggers:    NewSnapshotTriggers(triggers),
+		Callbacks:   NewSnapshotCallbacks(),
+		Apis:        NewSnapshotApis(apis),
 		Signals:     signals,
 		Performance: performance,
 		History:     history,
@@ -216,9 +255,49 @@ func NewSnapshotTriggers(triggers []models.TriggersModelType) []SnapshotTrigger 
 	return result
 }
 
+// NewSnapshotCallbacks callbacks registrados, ordenados por id. Salen del registro del binario, no de la API
+func NewSnapshotCallbacks() []SnapshotCallback {
+	result := make([]SnapshotCallback, 0, len(providers.FunctionRegistry))
+	for id, definition := range providers.FunctionRegistry {
+		parameters := make([]string, 0, len(definition.Parameters))
+		for _, parameter := range definition.Parameters {
+			parameters = append(parameters, parameter.Name)
+		}
+		result = append(result, SnapshotCallback{
+			ID:             id,
+			Description:    truncateRunes(definition.Description, snapshotCallbackDescriptionMax),
+			ResponseFormat: definition.ResponseFormat,
+			Parameters:     parameters,
+		})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
+	return result
+}
+
+// NewSnapshotApis APIs activas compactas, ordenadas por tag
+func NewSnapshotApis(apis []models.ApisModelType) []SnapshotApi {
+	result := make([]SnapshotApi, 0, len(apis))
+	for _, api := range apis {
+		parameters := make([]SnapshotApiParameter, 0, len(api.Parameters))
+		for _, parameter := range api.Parameters {
+			item := SnapshotApiParameter{Name: parameter.Name, Options: snapshotOptionsFree, Allowed: []string{}}
+			if parameter.Options != nil {
+				item.Options = parameter.Options.Source
+				for _, option := range parameter.Options.Values {
+					item.Allowed = append(item.Allowed, option.Value)
+				}
+			}
+			parameters = append(parameters, item)
+		}
+		result = append(result, SnapshotApi{Tag: api.Tag, Name: api.Name, ResponseFormat: api.ResponseFormat, Parameters: parameters})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Tag < result[j].Tag })
+	return result
+}
+
 // TrimSnapshot aplica los topes de cada parte y, si el JSON supera maxBytes, quita elementos del final de cada parte
 // (lo menos util) hasta que quepa, en este orden: corridas, tesis, señales, rendimiento y propuestas (los motivos de
-// rechazo son lo ultimo que se pierde). Assets, condiciones y triggers no se recortan. Las partes recortadas quedan en
+// rechazo son lo ultimo que se pierde). Assets, condiciones, triggers, callbacks y APIs no se recortan. Las partes recortadas quedan en
 // Truncated, y overBudget si con todo en su minimo sigue sin caber
 func TrimSnapshot(snapshot Snapshot, maxBytes int) Snapshot {
 	truncated := map[string]bool{}
