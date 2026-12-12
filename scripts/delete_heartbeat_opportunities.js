@@ -1,7 +1,8 @@
-// Borra (borrado logico) las oportunidades del trigger HEARTBEAT ("HEARTBEAT FROM TRADING VIEW"): solo comprueban que
+// Borra definitivamente (no se pueden recuperar) las oportunidades del trigger HEARTBEAT ("HEARTBEAT FROM TRADING VIEW"): solo comprueban que
 // TradingView llega al hook y ensucian el listado y el rendimiento que leen los agentes.
 //
 // No toca el trigger: mientras siga activo creara oportunidades nuevas, y se puede volver a ejecutar para limpiarlas.
+// Tambien borra las que ya tenian borrado logico.
 // Las que tengan transacciones de portafolio ligadas no se borran, solo se muestran.
 //
 // Una vez por ambiente:
@@ -9,7 +10,7 @@
 
 const TRIGGER = "HEARTBEAT";
 // Coincidencia exacta por tag o por nombre, para no tocar otros triggers
-const filter = { $or: [{ tag_trigger: TRIGGER }, { trigger: TRIGGER }], logical_delete: false };
+const filter = { $or: [{ tag_trigger: TRIGGER }, { trigger: TRIGGER }] };
 
 print(`Base de datos: ${db.getName()}`);
 
@@ -24,13 +25,10 @@ opportunities.forEach((opportunity) => {
 Object.keys(groups).sort().forEach((key) => print(`  ${key}: ${groups[key]}`));
 
 const ids = opportunities.map((opportunity) => opportunity._id);
-const linked = db.portfolio_transactions.distinct("id_opportunity", { id_opportunity: { $in: ids }, logical_delete: false });
+const linked = db.portfolio_transactions.distinct("id_opportunity", { id_opportunity: { $in: ids } });
 if (linked.length > 0) {
   print(`No se borran ${linked.length} con transacciones de portafolio: ${linked.join(", ")}`);
 }
 
-const result = db.opportunities.updateMany(
-  { _id: { $in: ids, $nin: linked }, logical_delete: false },
-  { $set: { logical_delete: true, last_updated_at: new Date() } }
-);
-print(`Listo: ${result.modifiedCount} oportunidad(es) con borrado logico.`);
+const result = db.opportunities.deleteMany({ _id: { $in: ids, $nin: linked } });
+print(`Listo: ${result.deletedCount} oportunidad(es) borradas definitivamente.`);
