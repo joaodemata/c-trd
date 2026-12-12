@@ -147,8 +147,9 @@ const (
 	AgentThesesPerRun = 10
 	// Tesis que el usuario agente (la empresa de agentes) puede crear en AgentThesesQuotaWindow
 	AgentThesesPerWeekByAgent = 5
-	// Ventana del cupo de tesis del usuario agente
-	AgentThesesQuotaWindow = 7 * 24 * time.Hour
+	// Ventana del cupo de tesis del usuario agente. Es un dia menor que la semana: las tesis del jueves pasado se crearon
+	// minutos despues del inicio de la corrida y con 7 dias exactos seguirian ocupando el cupo de la siguiente
+	AgentThesesQuotaWindow = 6 * 24 * time.Hour
 	// Una tesis en PROCESSING por mas de este tiempo se considera abandonada (el runner fallo) y se vuelve a tomar
 	AgentThesisClaimTimeout = 12 * time.Hour
 	// Limites de los listados del snapshot de los agentes: oportunidades cerradas que se resumen y elementos de cada

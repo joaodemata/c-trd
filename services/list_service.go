@@ -1137,6 +1137,54 @@ func GetAgentRunsService(Limit int, Page int, Search string, TagStatus string, I
 	return result, totalDocs, cmm.NewEmptyErrorHandler()
 }
 
+// GetAgentCompanyRunsService lista paginadas las corridas de la empresa de agentes, las mas recientes primero. Search
+// busca en el memo
+func GetAgentCompanyRunsService(Limit int, Page int, Search string, TagStatus string) ([]models.AgentCompanyRunsModelType, int64, *cmm.ErrorHandler) {
+	result := make([]models.AgentCompanyRunsModelType, 0)
+	if Limit <= 0 {
+		Limit = 10
+	}
+	if Page <= 0 {
+		Page = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"logical_delete": false}
+	if TagStatus != "" {
+		filter["tag_status"] = TagStatus
+	}
+	if Search != "" {
+		filter["memo"] = primitive.Regex{Pattern: regexp.QuoteMeta(Search), Options: "i"}
+	}
+
+	totalDocs, err := models.AgentCompanyRunsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error contando las corridas de la empresa de agentes", cmm.LevelDatabase, "SLISE106")
+	}
+	if totalDocs == 0 {
+		return result, 0, cmm.NewEmptyErrorHandler()
+	}
+
+	opts := options.Find().
+		SetSkip(int64((Page - 1) * Limit)).
+		SetLimit(int64(Limit)).
+		SetSort(bson.D{{Key: "started_at", Value: -1}, {Key: "_id", Value: -1}})
+
+	cursor, err := models.AgentCompanyRunsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error consultando las corridas de la empresa de agentes", cmm.LevelDatabase, "SLISE107")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error decodificando las corridas de la empresa de agentes", cmm.LevelDatabase, "SLISE108")
+	}
+
+	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
 // GetAgentRunService busca una corrida no borrada por su ID. Si no existe retorna la corrida vacia sin error
 func GetAgentRunService(idRun primitive.ObjectID) (models.AgentRunsModelType, *cmm.ErrorHandler) {
 	var result models.AgentRunsModelType

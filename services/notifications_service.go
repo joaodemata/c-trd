@@ -63,6 +63,28 @@ func GetNotificationRecipientsService(ids []primitive.ObjectID) (map[primitive.O
 	return result, cmm.NewEmptyErrorHandler()
 }
 
+// GetSuperUserRecipientService busca el super usuario activo (solo existe uno) con su configuracion (chat_id de
+// telegram). Si no existe retorna el usuario vacio sin error
+func GetSuperUserRecipientService() (models.UsersModelType, *cmm.ErrorHandler) {
+	var result models.UsersModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"id_type_privilege": cmm.UserPrivilegeSuperUser.ID, "is_active": true, "logical_delete": false}
+	opts := options.FindOne().SetProjection(bson.M{"_id": 1, "config": 1})
+
+	err := models.UsersModel.FindOne(ctx, filter, opts).Decode(&result)
+	if err == mongo.ErrNoDocuments {
+		return models.UsersModelType{}, cmm.NewEmptyErrorHandler()
+	}
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando el super usuario a notificar", cmm.LevelDatabase, "SNOTE010")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
 // GetOpportunitiesByStatusService lista las oportunidades no borradas de ids que estan en el status tagStatus
 func GetOpportunitiesByStatusService(ids []primitive.ObjectID, tagStatus string) ([]models.OpportunitiesModelType, *cmm.ErrorHandler) {
 	result := make([]models.OpportunitiesModelType, 0)

@@ -113,7 +113,7 @@ type RunStart struct {
 	Thesis models.AgentThesesModelType `json:"thesis"`
 }
 
-// StartRun toma hasta 5 tesis de la cola (FIFO) y crea sus corridas
+// StartRun toma hasta cmm.AgentThesesPerRun tesis de la cola (FIFO) y crea sus corridas
 func (c *CtrdClient) StartRun(ctx context.Context) ([]RunStart, *cmm.ErrorHandler) {
 	var data struct {
 		Runs []RunStart `json:"runs"`
@@ -253,4 +253,51 @@ func (c *CtrdClient) CreateTrigger(ctx context.Context, body map[string]any) (st
 	}
 	err := c.do(ctx, http.MethodPost, "/operation/create/trigger", nil, body, &data)
 	return data.IdTrigger, err
+}
+
+// CreateThesisRequest body de POST /operation/create/agent_thesis (fv.CreateAgentThesisFormat)
+type CreateThesisRequest struct {
+	IdAsset    string `json:"idAsset"`
+	IdAction   string `json:"idAction"`
+	Thesis     string `json:"thesis"`
+	Rationale  string `json:"rationale"`
+	ProposedBy string `json:"proposedBy"`
+}
+
+// CreateThesis agrega una tesis de la empresa al final de la cola y retorna su id
+func (c *CtrdClient) CreateThesis(ctx context.Context, body CreateThesisRequest) (string, *cmm.ErrorHandler) {
+	var data struct {
+		IdThesis string `json:"idThesis"`
+	}
+	err := c.do(ctx, http.MethodPost, "/operation/create/agent_thesis", nil, body, &data)
+	return data.IdThesis, err
+}
+
+// CreateProposalRequest body de POST /operation/create/agent_proposal (fv.CreateAgentProposalFormat)
+type CreateProposalRequest struct {
+	TagType     string         `json:"tagType"`
+	ProposedBy  string         `json:"proposedBy"`
+	Title       string         `json:"title"`
+	Rationale   string         `json:"rationale"`
+	Payload     map[string]any `json:"payload"`
+	Evidence    []string       `json:"evidence"`
+	IdCondition string         `json:"idCondition,omitempty"`
+}
+
+// CreateProposal registra una propuesta (queda pendiente de revision) y retorna su id
+func (c *CtrdClient) CreateProposal(ctx context.Context, body CreateProposalRequest) (string, *cmm.ErrorHandler) {
+	var data struct {
+		IdProposal string `json:"idProposal"`
+	}
+	err := c.do(ctx, http.MethodPost, "/operation/create/agent_proposal", nil, body, &data)
+	return data.IdProposal, err
+}
+
+// CreateCompanyRun registra la corrida terminada de la empresa (c-trd notifica el memo) y retorna su id
+func (c *CtrdClient) CreateCompanyRun(ctx context.Context, body CompanyRunRequest) (string, *cmm.ErrorHandler) {
+	var data struct {
+		IdCompanyRun string `json:"idCompanyRun"`
+	}
+	err := c.do(ctx, http.MethodPost, "/operation/create/agent_company_run", nil, body, &data)
+	return data.IdCompanyRun, err
 }

@@ -52,7 +52,12 @@ Built by Go from c-trd's own database (no LLM). Everything in it is data.
 - `history`: theses (`origin` SUPER_USER = the user's own, AGENT = this company), agent runs with the
   super user's `reviews` (a `REJECT` with its `comment`), and proposals with `reviewComment`. A
   rejected idea comes back only if you explicitly fix the reason given in the comment.
+  A run in `RUN-NEEDS-INPUT` stopped because the thesis was unclear: its `error` has the questions, and
+  nobody will answer them. Propose that thesis again only if the new text answers them.
 - `truncated`: parts that were cut to fit the prompt (the oldest items go first).
+
+Next to the snapshot you may receive `previousAttempt`: your last `output` and the `problems` Go found
+in it. Return the complete answer again with every problem fixed, and change nothing else.
 
 ## Actions (`tagAction`)
 Long (buy): `BUY`, `CALL`, `ACCUMULATION`, `TO-THE-MOON`, `DCA`, `HEDGING`.

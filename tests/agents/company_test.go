@@ -213,7 +213,7 @@ func TestValidateCeoOutputValid(t *testing.T) {
 	t.Parallel()
 
 	input := ceoInputWithIdeas()
-	// Dos tesis del agente en los ultimos 7 dias: quedan 3
+	// Dos tesis del agente en la ventana del cupo (cmm.AgentThesesQuotaWindow): quedan 3
 	if input.ThesesQuotaLeft != 3 {
 		t.Fatalf("thesesQuotaLeft = %d, se esperaba 3", input.ThesesQuotaLeft)
 	}
@@ -331,6 +331,7 @@ func TestThesesQuotaLeft(t *testing.T) {
 		{"las del super usuario no cuentan", []models.AgentHistoryThesis{{Origin: cmm.UserPrivilegeSuperUser.Tag, CreatedDate: companyNow}}, cmm.AgentThesesPerWeekByAgent},
 		{"justo en el borde de la ventana cuenta", []models.AgentHistoryThesis{agentThesis(window)}, cmm.AgentThesesPerWeekByAgent - 1},
 		{"antes de la ventana no cuenta", []models.AgentHistoryThesis{agentThesis(window.Add(-time.Second))}, cmm.AgentThesesPerWeekByAgent},
+		{"las del jueves anterior no ocupan el cupo de este", []models.AgentHistoryThesis{agentThesis(companyNow.AddDate(0, 0, -7).Add(time.Hour))}, cmm.AgentThesesPerWeekByAgent},
 		{"nunca negativo", slices.Repeat([]models.AgentHistoryThesis{agentThesis(companyNow)}, 7), 0},
 	}
 	for _, tt := range tests {
