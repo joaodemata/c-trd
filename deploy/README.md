@@ -364,6 +364,46 @@ to the existing conditions:
 mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/add_condition_webhook_ids.js
 ```
 
+## Telegram notifications
+
+Opportunity notifications (created and active) go to the owner's Telegram chat; users without a
+`chat_id` get a FRONTEND notification instead. Only environments with the cronjobs on (sandbox and
+prod) send them, every minute, up to 5 attempts each.
+
+1. **Catalogs** (once per environment, through the same tunnel as the super user):
+
+   ```powershell
+   mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/create_notification_catalogs.js
+   ```
+
+2. **Bot**: in Telegram, talk to `@BotFather`, `/newbot`, and keep the token. Put it in
+   `JM_CTRD_SECRET_TELEGRAM_BOT_TOKEN` of the local `.env` (so `generate_env_files.ps1` copies it) and,
+   on an already-deployed VPS, add the same line to `/opt/ctrd/env/sandbox.env` and `prod.env` by hand
+   (re-running the script would generate new Mongo passwords), then recreate the containers (`up -d`,
+   not `restart`, so they read the new env) from the runner checkout:
+
+   ```bash
+   cd /home/github-runner/actions-runner/_work/c-trd/c-trd/deploy
+   sudo docker compose up -d ctrd-sandbox ctrd-prod
+   ```
+
+   Without a token the cron logs
+   `No esta configurado JM_CTRD_SECRET_TELEGRAM_BOT_TOKEN` and sends nothing (no attempts are spent).
+
+3. **chat_id of each user**: the user opens the bot and sends `/start`; then read the id (never paste
+   this URL anywhere, it carries the token):
+
+   ```powershell
+   (Invoke-RestMethod "https://api.telegram.org/bot<token>/getUpdates").result.message.chat | Select-Object id, username
+   ```
+
+   Save it with `PUT /auth/update/me` or, as super user, `PUT /auth/update/user`. Both **replace** the
+   profile: send `email`, `name` and `lastName` too, or they are erased
+   (`{ "email": "...", "name": "...", "lastName": "...", "telegramChatId": 123456789 }`). Group chat ids
+   are negative; add the bot to the group first.
+
+Sandbox and prod share the bot, so a user with the same `chat_id` in both receives the messages of both.
+
 ## Backtesting
 
 The backtester (`cmd/backtester`) simulates triggers over a TradingView "Export chart data" CSV. It is
