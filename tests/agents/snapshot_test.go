@@ -15,6 +15,7 @@ import (
 	"c_trd/agents"
 	cmm "c_trd/common"
 	"c_trd/models"
+	"c_trd/providers"
 	"c_trd/tests/testutil"
 )
 
@@ -64,6 +65,14 @@ func snapshotServer(t *testing.T, failPath string) (*agents.CtrdClient, map[stri
 				"id": fakeIDTrigger, "tag": "BTC-PULLBACK", "tagAsset": "BTC", "tagAction": "BUY", "tagCandlestickTimeframe": "1-DAY",
 				"pineCode": "//@version=6 muy largo", "conditions": []map[string]any{{"idCondition": fakeIDCondition}},
 			}}})
+		case "/list/apis":
+			respond(w, "SUCCESS", map[string]any{"page": 2, "apis": []map[string]any{
+				{"id": fakeIDApi, "tag": "FRED-SERIES", "name": "FRED", "responseFormat": cmm.ResponseFormatFredSeriesObservations, "parameters": []map[string]any{
+					{"name": "series_id", "options": map[string]any{"source": "STATIC", "values": []map[string]any{{"value": "WALCL", "label": "Balance"}, {"value": "UNRATE", "label": "Desempleo"}}}},
+					{"name": "observation_start", "options": nil},
+				}},
+				{"id": fakeIDAction, "tag": "CMC-FNG", "name": "Fear and Greed", "responseFormat": cmm.ResponseFormatCoinMarketCapFearGreed},
+			}})
 		case "/list/agent_signals":
 			respond(w, "SUCCESS", map[string]any{"signals": []map[string]any{{"idCondition": fakeIDCondition, "tagCondition": "FNG-BELOW-25", "value": value}}})
 		case "/list/agent_performance":
@@ -122,6 +131,24 @@ func TestBuildSnapshot(t *testing.T) {
 	if len(snapshot.Triggers) != 1 || snapshot.Triggers[0].Timeframe != "1-DAY" || len(snapshot.Triggers[0].IDConditions) != 1 || snapshot.Triggers[0].IDConditions[0] != fakeIDCondition {
 		t.Errorf("triggers = %+v", snapshot.Triggers)
 	}
+	// Callbacks del registro y valores permitidos de cada API, para no proponer lo que ya existe
+	slope := slices.IndexFunc(snapshot.Callbacks, func(c agents.SnapshotCallback) bool { return c.ID == "FredSeriesSlopeAbove" })
+	if len(snapshot.Callbacks) != len(providers.FunctionRegistry) || slope < 0 || !slices.Contains(snapshot.Callbacks[slope].Parameters, "minSlope") {
+		t.Errorf("callbacks = %+v", snapshot.Callbacks)
+	}
+	if len(snapshot.Apis) != 2 || snapshot.Apis[0].Tag != "CMC-FNG" || len(snapshot.Apis[1].Parameters) != 2 {
+		t.Fatalf("apis = %+v, se esperaban 2 ordenadas por tag", snapshot.Apis)
+	}
+	series, free := snapshot.Apis[1].Parameters[0], snapshot.Apis[1].Parameters[1]
+	if series.Options != "STATIC" || !slices.Equal(series.Allowed, []string{"WALCL", "UNRATE"}) || free.Options != "FREE" || free.Allowed == nil {
+		t.Errorf("parametros de FRED = %+v", snapshot.Apis[1].Parameters)
+	}
+	// Los callbacks no se recortan: no deben comerse el espacio del resto del snapshot
+	callbacksJSON, _ := json.Marshal(snapshot.Callbacks)
+	if len(callbacksJSON) > agents.SnapshotMaxBytes/5 {
+		t.Errorf("los callbacks ocupan %d bytes", len(callbacksJSON))
+	}
+
 	encoded, _ := json.Marshal(snapshot)
 	if strings.Contains(string(encoded), "@version") {
 		t.Error("el snapshot lleva el pine de los triggers")

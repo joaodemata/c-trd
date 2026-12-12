@@ -120,6 +120,15 @@ func TestValidateAnalystOutputValid(t *testing.T) {
 		Evidence: snapshotEvidence("signals:FNG-BELOW-40"), Payload: map[string]any{"description": "Revisar el CSV"}, Confidence: agents.ConfidenceHigh}
 	out.Ideas = []agents.AnalystIdea{feature}
 	requireNoProblems(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, companySnapshot()))
+
+	// Permitir una serie nueva cita el callback que la leeria y la API que no la acepta
+	snapshot := companySnapshot()
+	snapshot.Callbacks = agents.NewSnapshotCallbacks()
+	snapshot.Apis = []agents.SnapshotApi{{Tag: "FRED-SERIES"}}
+	out.Ideas[0].Evidence = append(snapshotEvidence("callbacks:FredSeriesSlopeAbove"), snapshotEvidence("apis:FRED-SERIES")...)
+	requireNoProblems(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, snapshot))
+	out.Ideas[0].Evidence = snapshotEvidence("callbacks:NoExiste")
+	requireProblem(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, snapshot), "no existe en el snapshot")
 }
 
 func TestValidateAnalystOutputProblems(t *testing.T) {

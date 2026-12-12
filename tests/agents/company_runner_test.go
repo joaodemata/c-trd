@@ -44,6 +44,7 @@ func (f *companyCtrd) handler(t *testing.T) http.Handler {
 			{"id": idFngInactive, "tag": "FEAR_AND_GREED_ABOVE_75", "callbackFunction": "FearAndGreedAbove", "tagStatus": cmm.GenericStatusInactive.Tag},
 		}},
 		"/list/triggers":          {"page": 1, "triggers": []map[string]any{{"id": fakeIDTrigger, "tag": "BTC-RSI", "tagAsset": "BTC", "tagAction": cmm.ActionTagAccumulation}}},
+		"/list/apis":              {"page": 0, "apis": []map[string]any{}},
 		"/list/agent_signals":     {"signals": snapshot.Signals},
 		"/list/agent_performance": {"performance": snapshot.Performance},
 		"/list/agent_history":     {"history": snapshot.History},

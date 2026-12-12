@@ -21,6 +21,8 @@ const (
 	evidencePartAssets           = "assets"
 	evidencePartConditions       = "conditions"
 	evidencePartTriggers         = "triggers"
+	evidencePartCallbacks        = "callbacks"
+	evidencePartApis             = "apis"
 	evidencePartSignals          = "signals"
 	evidencePartPerformance      = "performance"
 	evidencePartHistoryTheses    = "history.theses"
@@ -65,6 +67,12 @@ func newSnapshotIndex(snapshot Snapshot) snapshotIndex {
 	}
 	for _, trigger := range snapshot.Triggers {
 		add(evidencePartTriggers, trigger.Tag)
+	}
+	for _, callback := range snapshot.Callbacks {
+		add(evidencePartCallbacks, callback.ID)
+	}
+	for _, api := range snapshot.Apis {
+		add(evidencePartApis, api.Tag)
 	}
 	for _, signal := range snapshot.Signals {
 		add(evidencePartSignals, signal.TagCondition)
@@ -367,7 +375,7 @@ func validateAnalystEvidence(prefix string, evidence []AnalystEvidence, webAllow
 // isEvidencePart true si part es una parte del snapshot aunque venga vacia (sin claves que citar)
 func isEvidencePart(part string) bool {
 	switch part {
-	case evidencePartAssets, evidencePartConditions, evidencePartTriggers, evidencePartSignals, evidencePartPerformance,
+	case evidencePartAssets, evidencePartConditions, evidencePartTriggers, evidencePartCallbacks, evidencePartApis, evidencePartSignals, evidencePartPerformance,
 		evidencePartHistoryTheses, evidencePartHistoryRuns, evidencePartHistoryProposals:
 		return true
 	}
