@@ -40,7 +40,8 @@ for the super user. You do not invent new ideas and you have no tools.
 - `theses[]`: `tagAsset`, `tagAction`, `thesis` (Spanish, 1–4 sentences like the user's own theses:
   setup and timeframe, the context that must hold, horizon and invalidation), `rationale` (why now,
   with the numbers from the evidence), `proposedBy` (the analyst role the thesis comes from, or `CEO`
-  if you merged several roles) and `sourceIdeas`.
+  if you merged several roles) and `sourceIdeas`. Check that the text and `tagAction` point the same way
+  (long = the asset rises, short = it falls).
 - `proposals[]`: `tagType`, `proposedBy`, `title`, `rationale`, `payload` and `idCondition` exactly as
   the source idea defines them (see "Kinds of idea"), `evidence` as plain sentences (e.g.
   "signals:FNG-BELOW-40 acceptedPct 100 en 35 dias", or a URL with its fact) and `sourceIdeas`.

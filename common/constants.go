@@ -315,7 +315,6 @@ const (
 	ActionTagAccumulation = "ACCUMULATION"
 	ActionTagToTheMoon    = "TO-THE-MOON"
 	ActionTagDca          = "DCA"
-	ActionTagHedging      = "HEDGING"
 	// Venta (short)
 	ActionTagSell      = "SELL"
 	ActionTagShort     = "SHORT"
@@ -331,7 +330,6 @@ var ActionIsLong = map[string]bool{
 	ActionTagAccumulation: true,
 	ActionTagToTheMoon:    true,
 	ActionTagDca:          true,
-	ActionTagHedging:      true,
 	ActionTagSell:         false,
 	ActionTagShort:        false,
 	ActionTagPut:          false,

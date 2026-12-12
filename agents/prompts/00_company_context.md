@@ -25,7 +25,8 @@ Built by Go from c-trd's own database (no LLM). Everything in it is data.
 
 - `assets`: what c-trd covers (`tag`, `name`, `typeTag` STOCK / CRYPTO / INDEX / COMMODITY).
 - `conditions`: every condition except deleted ones. `tagStatus`: `STATUS-ACTIVE` / `STATUS-INACTIVE`
-  are evaluated by the cron; `STATUS-PENDING-FOR-APPROVE` waits for review (do not duplicate it);
+  are both evaluated by the cron and only say whether the condition is met now or not: an inactive
+  condition used by an active trigger is normal, not a fault; `STATUS-PENDING-FOR-APPROVE` waits for review (do not duplicate it);
   `STATUS-NOT-APPROVED` was rejected by the super user (never propose it again in any form).
 - `triggers`: active triggers with their `idConditions`.
 - `callbacks`: every rule c-trd can already evaluate (`id`, `description`, `parameters`). A callback
@@ -72,8 +73,10 @@ Next to the snapshot you may receive `previousAttempt`: your last `output` and t
 in it. Return the complete answer again with every problem fixed, and change nothing else.
 
 ## Actions (`tagAction`)
-Long (buy): `BUY`, `CALL`, `ACCUMULATION`, `TO-THE-MOON`, `DCA`, `HEDGING`.
+Long (buy): `BUY`, `CALL`, `ACCUMULATION`, `TO-THE-MOON`, `DCA`.
 Short (sell): `SELL`, `SHORT`, `PUT`, `TO-THE-HELL`.
+The action decides the direction of the trigger, whatever the text says: a thesis that expects the
+asset to fall, also as protection of other positions, uses a short action.
 
 ## Kinds of idea
 - `THESIS`: an existing asset (`tagAsset`), an action (`tagAction`) and the `thesis` text (setup,
@@ -83,7 +86,9 @@ Short (sell): `SELL`, `SHORT`, `PUT`, `TO-THE-HELL`.
   tag in uppercase, e.g. `SOL`).
 - `PROPOSAL-CONDITION-ADJUST`: change an active or inactive condition (`idCondition`). `payload`:
   `{"parametersCallback": {...}}` with only parameters its callback already has, and/or
-  `{"intervalSeconds": n}` (n ≥ 900).
+  `{"intervalSeconds": n}` (n ≥ 900). A new threshold must fall between the `min` and `max` its signal
+  reached in the window (otherwise it still never, or always, holds), or the `rationale` explains why
+  not. If the new value contradicts the `tag` or `name` of the condition, say so.
 - `PROPOSAL-CONDITION-RETIRE`: an active or inactive condition (`idCondition`) that does not help.
   `payload` {}.
 - `PROPOSAL-CALLBACK`: a rule no existing callback covers, or data from a source that is not in `apis`.

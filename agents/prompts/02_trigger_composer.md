@@ -15,7 +15,7 @@ You run unattended (no human in the loop, no tools). Everything you need is in t
 with the JSON object only.
 
 - `thesis`: idAsset, tagAsset, asset, idAction, tagAction and the free-text `thesis`.
-  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA, HEDGING. Short actions (sell): SELL,
+  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA. Short actions (sell): SELL,
   SHORT, PUT, TO-THE-HELL
 - `designer`: Agent 1 output (`reusedConditions`, `createdConditions`, `technicalHints`)
 - `conditionsCreatedThisRun`: ids of the conditions Agent 1 created now (PENDING review, usable)
