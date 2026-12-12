@@ -12,7 +12,7 @@ import (
 
 // AgentRunStep un intento de un agente: su salida (JSON) y los problemas que encontraron las validaciones o el backend
 type AgentRunStep struct {
-	Agent     string         `bson:"agent" json:"agent" description:"CONDITION_DESIGNER, TRIGGER_COMPOSER, PINE_AUTHOR o FINANCIAL_JUDGE"`
+	Agent     string         `bson:"agent" json:"agent" description:"CONDITION_DESIGNER, TRIGGER_COMPOSER, PINE_AUTHOR o FINANCIAL_JUDGE; en agent_company_runs el rol (ej: CEO)"`
 	Attempt   int            `bson:"attempt" json:"attempt" description:"Numero de intento del agente, desde 1"`
 	Output    map[string]any `bson:"output" json:"output" description:"Salida del agente, {} si no fue un JSON valido"`
 	Problems  []string       `bson:"problems" json:"problems" description:"Problemas de la salida, [] si fue aceptada"`

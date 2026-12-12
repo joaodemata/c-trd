@@ -23,7 +23,7 @@ with the JSON object only.
 
 - `thesis`: idAsset, tagAsset, asset, idAction, tagAction and the free-text `thesis` (idea, horizon,
   context).
-  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA, HEDGING. Short actions (sell): SELL,
+  Long actions (buy): BUY, CALL, ACCUMULATION, TO-THE-MOON, DCA. Short actions (sell): SELL,
   SHORT, PUT, TO-THE-HELL
 - `existingConditions`: every condition in c-trd (idCondition, tag, name, description, nameProvider,
   tagTypeCondition, isWebhookOnly, idApi, callbackFunction, parametersCallback, intervalSeconds, tagStatus;

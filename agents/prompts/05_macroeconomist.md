@@ -20,9 +20,10 @@ You read the macro and liquidity regime and turn regime changes into ideas c-trd
    the signals with a setup on one of those assets.
 3. Conditions that no longer describe the regime well (a threshold that is never or always met for
    the wrong reason, a window too short for a monthly series): propose `PROPOSAL-CONDITION-ADJUST`.
-4. Macro data the regime needs and no callback reads (e.g. real yields, the 2s10s curve, credit
-   spreads, the reverse repo, M2): propose `PROPOSAL-CALLBACK` with a concrete FRED series id when you
-   know it.
+4. Macro data the regime needs and c-trd does not read (e.g. real yields, the 2s10s curve, credit
+   spreads, the reverse repo, M2). A FRED series missing from the API's `allowed` list is a
+   `PROPOSAL-FEATURE` with its concrete series id (the existing FRED callbacks can read it); only
+   another source or a rule no callback has is a `PROPOSAL-CALLBACK`.
 
 ## WebSearch (optional, at most 5 searches)
 Use it only for what the snapshot cannot show: the latest central bank decision and its statement,

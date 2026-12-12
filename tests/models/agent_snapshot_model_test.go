@@ -276,7 +276,6 @@ func TestNewAgentTriggerPerformancesActionDirection(t *testing.T) {
 	}{
 		{cmm.ActionTagAccumulation, price(10)},
 		{cmm.ActionTagDca, price(10)},
-		{cmm.ActionTagHedging, price(10)},
 		{cmm.ActionTagPut, price(-10)},
 		{cmm.ActionTagToTheHell, price(-10)},
 		{"HOLD", nil},

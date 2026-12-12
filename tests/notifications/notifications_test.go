@@ -196,3 +196,62 @@ func TestSendNotificationFrontendIsNotSent(t *testing.T) {
 	_, err = notifications.SendNotification(context.Background(), notification)
 	testutil.RequireTrackingCode(t, err, "NNOTE002")
 }
+
+func TestNewCompanyMemoNotification(t *testing.T) {
+	t.Parallel()
+
+	companyRun := models.AgentCompanyRunsModelType{
+		ID:       primitive.NewObjectID(),
+		Memo:     "Semana de miedo extremo con la FED en pausa.",
+		IDTheses: []primitive.ObjectID{primitive.NewObjectID()},
+	}
+	withErrors := companyRun
+	withErrors.Errors = []string{"TREND_ANALYST sin salida valida tras 3 intentos"}
+	long := companyRun
+	long.Memo = strings.Repeat("ñ", cmm.TelegramMaxMessageLength)
+
+	tests := []struct {
+		name            string
+		companyRun      models.AgentCompanyRunsModelType
+		chatID          *int64
+		wantType        cmm.CatalogStatus
+		wantStatus      cmm.CatalogStatus
+		wantDestination string
+		contains        []string
+		notContains     string
+	}{
+		{"con telegram queda pendiente de envio", companyRun, ptrInt64(987), cmm.NotificationTypeAgentRun, cmm.NotificationStatusPending, "987",
+			[]string{"Tesis en cola: 1 · Propuestas por revisar: 0", companyRun.Memo}, "Problemas"},
+		{"sin telegram va al frontend", companyRun, nil, cmm.NotificationTypeFrontend, cmm.NotificationStatusSent, "", []string{companyRun.Memo}, "Problemas"},
+		{"con errores los cuenta", withErrors, ptrInt64(987), cmm.NotificationTypeAgentRun, cmm.NotificationStatusPending, "987", []string{"Problemas en la corrida: 1"}, "TREND_ANALYST"},
+		{"memo largo se corta", long, ptrInt64(987), cmm.NotificationTypeAgentRun, cmm.NotificationStatusPending, "987", []string{"…"}, "Problemas"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			superUser := models.UsersModelType{ID: primitive.NewObjectID()}
+			superUser.Config.TelegramChatID = tt.chatID
+			notification, err := notifications.NewCompanyMemoNotification(tt.companyRun, superUser)
+			testutil.RequireEmptyError(t, err)
+
+			if notification.TagTypeNotification != tt.wantType.Tag || notification.TagStatus != tt.wantStatus.Tag || notification.Destination != tt.wantDestination {
+				t.Errorf("tipo = %s, status = %s, destino = %q", notification.TagTypeNotification, notification.TagStatus, notification.Destination)
+			}
+			if notification.IDUser != superUser.ID || notification.DedupKey != tt.companyRun.ID.Hex()+":COMPANY_MEMO" {
+				t.Errorf("usuario = %s, dedupKey = %s", notification.IDUser.Hex(), notification.DedupKey)
+			}
+			if length := len([]rune(notification.Message)); length > cmm.TelegramMaxMessageLength {
+				t.Errorf("el mensaje tiene %d caracteres", length)
+			}
+			for _, want := range tt.contains {
+				if !strings.Contains(notification.Message, want) {
+					t.Errorf("message no contiene %q:\n%s", want, notification.Message)
+				}
+			}
+			if strings.Contains(notification.Message, tt.notContains) {
+				t.Errorf("message contiene %q:\n%s", tt.notContains, notification.Message)
+			}
+		})
+	}
+}

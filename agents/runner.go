@@ -288,12 +288,18 @@ func callAgent[T any](ctx context.Context, r *Runner, prompt string, input any) 
 		return out, map[string]any{}, []string{}, err
 	}
 
+	return completeAgent[T](ctx, r.LLM, system, input)
+}
+
+// completeAgent envia la entrada al LLM con el system prompt ya armado y decodifica la respuesta
+func completeAgent[T any](ctx context.Context, llm LLM, system string, input any) (T, map[string]any, []string, *cmm.ErrorHandler) {
+	var out T
 	encoded, errJSON := json.Marshal(input)
 	if errJSON != nil {
 		return out, map[string]any{}, []string{}, cmm.NewErrorHandler(errJSON, "No se pudo serializar la entrada del agente", cmm.LevelFatal, "AGRUNE001")
 	}
 
-	text, err := r.LLM.Complete(ctx, system, string(encoded))
+	text, err := llm.Complete(ctx, system, string(encoded))
 	if !err.IsEmtpy() {
 		return out, map[string]any{}, []string{}, err
 	}

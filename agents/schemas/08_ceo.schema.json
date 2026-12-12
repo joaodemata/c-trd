@@ -17,7 +17,7 @@
           "tagAsset": { "type": "string" },
           "tagAction": {
             "type": "string",
-            "enum": ["BUY", "CALL", "ACCUMULATION", "TO-THE-MOON", "DCA", "HEDGING", "SELL", "SHORT", "PUT", "TO-THE-HELL"]
+            "enum": ["BUY", "CALL", "ACCUMULATION", "TO-THE-MOON", "DCA", "SELL", "SHORT", "PUT", "TO-THE-HELL"]
           },
           "thesis": { "type": "string", "minLength": 20, "maxLength": 2000 },
           "rationale": { "type": "string", "minLength": 20, "maxLength": 4000 },

@@ -120,6 +120,15 @@ func TestValidateAnalystOutputValid(t *testing.T) {
 		Evidence: snapshotEvidence("signals:FNG-BELOW-40"), Payload: map[string]any{"description": "Revisar el CSV"}, Confidence: agents.ConfidenceHigh}
 	out.Ideas = []agents.AnalystIdea{feature}
 	requireNoProblems(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, companySnapshot()))
+
+	// Permitir una serie nueva cita el callback que la leeria y la API que no la acepta
+	snapshot := companySnapshot()
+	snapshot.Callbacks = agents.NewSnapshotCallbacks()
+	snapshot.Apis = []agents.SnapshotApi{{Tag: "FRED-SERIES"}}
+	out.Ideas[0].Evidence = append(snapshotEvidence("callbacks:FredSeriesSlopeAbove"), snapshotEvidence("apis:FRED-SERIES")...)
+	requireNoProblems(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, snapshot))
+	out.Ideas[0].Evidence = snapshotEvidence("callbacks:NoExiste")
+	requireProblem(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, snapshot), "no existe en el snapshot")
 }
 
 func TestValidateAnalystOutputProblems(t *testing.T) {
@@ -213,7 +222,7 @@ func TestValidateCeoOutputValid(t *testing.T) {
 	t.Parallel()
 
 	input := ceoInputWithIdeas()
-	// Dos tesis del agente en los ultimos 7 dias: quedan 3
+	// Dos tesis del agente en la ventana del cupo (cmm.AgentThesesQuotaWindow): quedan 3
 	if input.ThesesQuotaLeft != 3 {
 		t.Fatalf("thesesQuotaLeft = %d, se esperaba 3", input.ThesesQuotaLeft)
 	}
@@ -331,6 +340,7 @@ func TestThesesQuotaLeft(t *testing.T) {
 		{"las del super usuario no cuentan", []models.AgentHistoryThesis{{Origin: cmm.UserPrivilegeSuperUser.Tag, CreatedDate: companyNow}}, cmm.AgentThesesPerWeekByAgent},
 		{"justo en el borde de la ventana cuenta", []models.AgentHistoryThesis{agentThesis(window)}, cmm.AgentThesesPerWeekByAgent - 1},
 		{"antes de la ventana no cuenta", []models.AgentHistoryThesis{agentThesis(window.Add(-time.Second))}, cmm.AgentThesesPerWeekByAgent},
+		{"las del jueves anterior no ocupan el cupo de este", []models.AgentHistoryThesis{agentThesis(companyNow.AddDate(0, 0, -7).Add(time.Hour))}, cmm.AgentThesesPerWeekByAgent},
 		{"nunca negativo", slices.Repeat([]models.AgentHistoryThesis{agentThesis(companyNow)}, 7), 0},
 	}
 	for _, tt := range tests {

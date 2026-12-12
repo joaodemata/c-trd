@@ -11,7 +11,7 @@ import (
 // Empresa de agentes (fase 0 del agent_runner): tres analistas leen el snapshot y proponen ideas; el CEO las deduplica,
 // prioriza y decide que tesis van a la cola (agent_theses) y que propuestas a agent_proposals. Todo queda pendiente de
 // revision del super usuario. Este archivo tiene los tipos (1:1 con schemas/05_analyst y schemas/08_ceo), las entradas
-// y el cupo; las validaciones estan en company_gates.go
+// y el cupo; las validaciones estan en company_gates.go y la ejecucion en company_runner.go
 
 // Roles de la empresa: son los proposedBy que aceptan las rutas de tesis y de propuestas
 const (
@@ -115,6 +115,8 @@ type AnalystInput struct {
 	MaxIdeas        int      `json:"maxIdeas"`
 	ThesesQuotaLeft int      `json:"thesesQuotaLeft"`
 	Snapshot        Snapshot `json:"snapshot"`
+	// Solo en los reintentos: la salida anterior y sus problemas
+	PreviousAttempt *previousAttempt `json:"previousAttempt,omitempty"`
 }
 
 // NewAnalystInput entrada de un analista: el snapshot completo, el cupo de tesis que queda y si puede buscar en la web
@@ -151,6 +153,8 @@ type CeoInput struct {
 	MaxProposals    int                `json:"maxProposals"`
 	Analysts        []CeoAnalystReport `json:"analysts"`
 	Snapshot        Snapshot           `json:"snapshot"`
+	// Solo en los reintentos: la salida anterior y sus problemas
+	PreviousAttempt *previousAttempt `json:"previousAttempt,omitempty"`
 }
 
 // CeoThesis tesis que el CEO pone en la cola. tagAsset y tagAction se convierten en idAsset e idAction al enviarla a
