@@ -719,3 +719,49 @@ func TestUpdateAndDeletePortfolioTransactionFormatValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateAgentCompanyRunFormatValidate(t *testing.T) {
+	t.Parallel()
+
+	valid := func() map[string]any {
+		return map[string]any{
+			"tagStatus": "RUN-SUCCESS",
+			"startedAt": "2026-12-10T20:00:00Z",
+			"memo":      "Semana tranquila, sin tesis nuevas",
+			"ideas": []map[string]any{{
+				"ideaId": "MACROECONOMIST-1", "role": "MACROECONOMIST", "kind": "THESIS", "title": "BTC en miedo",
+				"rationale": "Miedo extremo hace tres semanas", "confidence": "LOW",
+			}},
+			"discarded": []map[string]any{{"ideaId": "MACROECONOMIST-1", "reason": "muestra chica"}},
+			"theses":    []string{primitive.NewObjectID().Hex()},
+			"proposals": []string{},
+			"errors":    []string{},
+			"steps":     []map[string]any{{"agent": "CEO", "attempt": 1, "output": map[string]any{"memo": "x"}, "problems": []string{}}},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		edit         func(body map[string]any)
+		wantTracking string
+	}{
+		{"valida", func(map[string]any) {}, ""},
+		{"fallida sin memo", func(b map[string]any) { b["tagStatus"] = "RUN-FAILED"; b["memo"] = "" }, ""},
+		{"exitosa sin memo", func(b map[string]any) { b["memo"] = "" }, "CC003"},
+		{"memo largo", func(b map[string]any) { b["memo"] = strings.Repeat("a", 3501) }, "CC003"},
+		{"status de una tesis", func(b map[string]any) { b["tagStatus"] = "RUN-NEEDS-INPUT" }, "CC003"},
+		{"sin inicio", func(b map[string]any) { delete(b, "startedAt") }, "CC003"},
+		{"agente del pipeline", func(b map[string]any) { b["steps"] = []map[string]any{{"agent": "PINE_AUTHOR", "attempt": 1}} }, "CC003"},
+		{"tesis que no es ObjectID", func(b map[string]any) { b["theses"] = []string{"1"} }, "CC003"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			body := valid()
+			tt.edit(body)
+			if _, tracking := runFormatValidate(t, fv.CreateAgentCompanyRunFormatValidate, body); tracking != tt.wantTracking {
+				t.Errorf("tracking = %q, se esperaba %q", tracking, tt.wantTracking)
+			}
+		})
+	}
+}

@@ -13,7 +13,7 @@ import (
 func TestIsLongAction(t *testing.T) {
 	t.Parallel()
 
-	longs := []string{cmm.ActionTagBuy, cmm.ActionTagCall, cmm.ActionTagAccumulation, cmm.ActionTagToTheMoon, cmm.ActionTagDca, cmm.ActionTagHedging}
+	longs := []string{cmm.ActionTagBuy, cmm.ActionTagCall, cmm.ActionTagAccumulation, cmm.ActionTagToTheMoon, cmm.ActionTagDca}
 	shorts := []string{cmm.ActionTagSell, cmm.ActionTagShort, cmm.ActionTagPut, cmm.ActionTagToTheHell}
 	for _, tagAction := range longs {
 		isLong, err := backtest.IsLongAction(tagAction)

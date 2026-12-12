@@ -11,6 +11,12 @@
 //	CTRD_AGENT_MODEL         opcional, modelo de claude -p (vacio usa el del plan)
 //	CTRD_AGENT_MAX_ATTEMPTS  opcional, intentos por agente, por defecto 3
 //
+// Antes de las tesis corre la empresa de agentes (analistas y CEO), que propone tesis y propuestas nuevas. Flags:
+//
+//	-company-only  solo la empresa, no toma tesis de la cola
+//	-skip-company  solo las tesis de la cola, sin la empresa
+//	-dry-run       solo la empresa y sin crear nada: imprime sus salidas en JSON por la salida estandar (usa el plan de Claude)
+//
 // Con -snapshot-only solo arma el snapshot de la empresa de agentes, lo imprime en JSON por la salida estandar y
 // termina sin tocar la cola de tesis ni llamar a Claude (sirve para revisar que datos veran los agentes)
 package main
@@ -25,11 +31,18 @@ import (
 	"time"
 
 	"c_trd/agents"
+	cmm "c_trd/common"
 )
 
 func main() {
 	snapshotOnly := flag.Bool("snapshot-only", false, "imprime el snapshot de la empresa de agentes y termina")
+	companyOnly := flag.Bool("company-only", false, "corre la empresa de agentes y termina sin tomar tesis")
+	skipCompany := flag.Bool("skip-company", false, "procesa las tesis sin correr la empresa de agentes")
+	dryRun := flag.Bool("dry-run", false, "corre la empresa de agentes sin crear nada e imprime sus salidas")
 	flag.Parse()
+	if *skipCompany && (*companyOnly || *dryRun) {
+		log.Fatal("[AGENTS] -skip-company no se puede usar con -company-only ni con -dry-run")
+	}
 
 	apiURL := os.Getenv("CTRD_AGENT_API_URL")
 	password := os.Getenv("CTRD_AGENT_PASSWORD")
@@ -43,7 +56,7 @@ func main() {
 		log.Fatal("[AGENTS] CTRD_AGENT_MAX_ATTEMPTS debe ser un numero entre 1 y 5")
 	}
 
-	// Limite total de la corrida: cmm.AgentThesesPerRun tesis con sus reintentos. Si vence, las tesis que faltan
+	// Limite total de la corrida: la empresa (agents.CompanyTimeout) y cmm.AgentThesesPerRun tesis con sus reintentos. Si vence, las tesis que faltan
 	// vuelven a la cola
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
 	defer cancel()
@@ -58,13 +71,31 @@ func main() {
 		return
 	}
 
-	runner := agents.Runner{
-		Client:      client,
-		LLM:         agents.ClaudeCLI{Bin: envOrDefault("CTRD_AGENT_CLAUDE_BIN", "claude"), Model: os.Getenv("CTRD_AGENT_MODEL")},
-		MaxAttempts: maxAttempts,
+	llm := agents.ClaudeCLI{Bin: envOrDefault("CTRD_AGENT_CLAUDE_BIN", "claude"), Model: os.Getenv("CTRD_AGENT_MODEL")}
+	err := cmm.NewEmptyErrorHandler()
+
+	if !*skipCompany {
+		webLLM := llm
+		webLLM.AllowedTools = []string{"WebSearch"}
+		webLLM.MaxTurns = agents.WebSearchMaxTurns
+		company := agents.Company{Client: client, LLM: llm, WebLLM: webLLM, MaxAttempts: maxAttempts, DryRun: *dryRun}
+
+		var result agents.CompanyResult
+		result, err = company.RunCompany(ctx)
+		if *dryRun {
+			printJSON(result)
+		}
+		if !err.IsEmtpy() {
+			log.Printf("[AGENTS] La empresa de agentes fallo (%s): %s", err.TrackingCode, err.Message)
+		}
 	}
 
-	err := runner.Run(ctx)
+	// Si la empresa falla, las tesis de la cola se procesan igual
+	if !*companyOnly && !*dryRun {
+		runner := agents.Runner{Client: client, LLM: llm, MaxAttempts: maxAttempts}
+		err = runner.Run(ctx)
+	}
+
 	if errLogout := client.Logout(context.Background()); !errLogout.IsEmtpy() {
 		log.Printf("[AGENTS] Logout fallo: %s", errLogout.Message)
 	}
@@ -84,12 +115,17 @@ func printSnapshot(ctx context.Context, client *agents.CtrdClient) {
 		log.Fatalf("[AGENTS] No se pudo armar el snapshot (%s): %s", err.TrackingCode, err.Message)
 	}
 
+	printJSON(snapshot)
+	log.Printf("[AGENTS] Snapshot: %d señales, %d triggers con rendimiento, recortado: %v", len(snapshot.Signals), len(snapshot.Performance), snapshot.Truncated)
+}
+
+// printJSON imprime value en JSON por la salida estandar (los logs van por la salida de error)
+func printJSON(value any) {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
-	if errEncode := encoder.Encode(snapshot); errEncode != nil {
-		log.Fatalf("[AGENTS] No se pudo imprimir el snapshot: %v", errEncode)
+	if err := encoder.Encode(value); err != nil {
+		log.Fatalf("[AGENTS] No se pudo imprimir el JSON: %v", err)
 	}
-	log.Printf("[AGENTS] Snapshot: %d señales, %d triggers con rendimiento, recortado: %v", len(snapshot.Signals), len(snapshot.Performance), snapshot.Truncated)
 }
 
 func envOrDefault(name string, fallback string) string {

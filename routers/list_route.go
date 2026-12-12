@@ -29,6 +29,7 @@ func listRoutes(server *http.ServeMux) *http.ServeMux {
 	// Agentes: cola de tesis (FIFO) y corridas para que el super usuario las revise
 	api.Get("/list/agent_theses", c.ListAgentThesesController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentThesesFormatValidate)
 	api.Get("/list/agent_proposals", c.ListAgentProposalsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentProposalsFormatValidate)
+	api.Get("/list/agent_company_runs", c.ListAgentCompanyRunsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentCompanyRunsFormatValidate)
 	api.Get("/list/agent_runs", c.ListAgentRunsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListAgentRunsFormatValidate)
 	// Snapshot de la empresa de agentes: resumenes compactos para el prompt (el usuario agente no ve los listados completos)
 	api.Get("/list/agent_signals", c.ListAgentSignalsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...), fv.AgentSnapshotFormatValidate)

@@ -1352,6 +1352,24 @@ func CreateAgentProposalService(proposal models.AgentProposalsModelType) (string
 	return insertedID.Hex(), cmm.NewEmptyErrorHandler()
 }
 
+// CreateAgentCompanyRunService guarda la corrida terminada de la empresa de agentes
+func CreateAgentCompanyRunService(run models.AgentCompanyRunsModelType) (string, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	result, err := models.AgentCompanyRunsModel.InsertOne(ctx, run)
+	if err != nil {
+		return "", cmm.NewErrorHandler(err, "Error guardando la corrida de la empresa de agentes.", cmm.LevelDatabase, "SOPRE148")
+	}
+
+	insertedID, ok := result.InsertedID.(primitive.ObjectID)
+	if !ok {
+		return "", cmm.NewErrorHandler(nil, "Error parseando el object ID.", cmm.LevelFatal, "SOPRE149")
+	}
+
+	return insertedID.Hex(), cmm.NewEmptyErrorHandler()
+}
+
 // ReviewAgentProposalService aprueba o rechaza una propuesta pendiente y guarda el comentario de la revision. Aprobarla
 // solo cambia su status, lo que propone se hace aparte
 func ReviewAgentProposalService(idProposal primitive.ObjectID, approve bool, comment string, now time.Time) *cmm.ErrorHandler {
