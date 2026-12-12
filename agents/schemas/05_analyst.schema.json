@@ -25,7 +25,7 @@
           "tagAsset": { "type": "string", "description": "THESIS: tag of an existing asset. Otherwise \"\"" },
           "tagAction": {
             "type": "string",
-            "enum": ["", "BUY", "CALL", "ACCUMULATION", "TO-THE-MOON", "DCA", "HEDGING", "SELL", "SHORT", "PUT", "TO-THE-HELL"],
+            "enum": ["", "BUY", "CALL", "ACCUMULATION", "TO-THE-MOON", "DCA", "SELL", "SHORT", "PUT", "TO-THE-HELL"],
             "description": "THESIS only. Otherwise \"\""
           },
           "idCondition": {
