@@ -292,7 +292,37 @@ func validateIdeaFields(prefix string, idea ideaFields, index snapshotIndex) []s
 		problems = append(problems, requirePayloadStrings(prefix, idea.Payload, "provider", "data", "rule")...)
 
 	case cmm.AgentProposalTypeFeature.Tag:
-		problems = append(problems, requirePayloadStrings(prefix, idea.Payload, "description")...)
+		problems = append(problems, validateFeaturePayload(prefix, idea.Payload, index)...)
+	}
+	return problems
+}
+
+// validateFeaturePayload description, benefit y work son obligatorios. api, parameter y values van juntos y solo cuando
+// la propuesta permite valores nuevos en el parametro de una API
+func validateFeaturePayload(prefix string, payload map[string]any, index snapshotIndex) []string {
+	problems := requirePayloadStrings(prefix, payload, "description", "benefit", "work")
+
+	_, hasApi := payload["api"]
+	_, hasParameter := payload["parameter"]
+	_, hasValues := payload["values"]
+	if !hasApi && !hasParameter && !hasValues {
+		return problems
+	}
+
+	problems = append(problems, requirePayloadStrings(prefix, payload, "api", "parameter")...)
+	api, _ := payload["api"].(string)
+	if api != "" && !index.refs[evidencePartApis][api] {
+		problems = append(problems, fmt.Sprintf("%s: payload.api %q no existe en el snapshot", prefix, api))
+	}
+
+	values, _ := payload["values"].([]any)
+	if len(values) == 0 {
+		return append(problems, fmt.Sprintf("%s: payload.values debe ser una lista con al menos un valor", prefix))
+	}
+	for i, item := range values {
+		value, _ := item.(map[string]any)
+		valuePrefix := fmt.Sprintf("%s: values[%d]", prefix, i)
+		problems = append(problems, requirePayloadStrings(valuePrefix, value, "value", "meaning")...)
 	}
 	return problems
 }
