@@ -117,7 +117,7 @@ func TestValidateAnalystOutputValid(t *testing.T) {
 
 	// Una idea de tipo FEATURE tambien es valida
 	feature := agents.AnalystIdea{Kind: cmm.AgentProposalTypeFeature.Tag, Title: "Arreglar Google Trends", Rationale: "Las cuatro condiciones de Trends fallan siempre",
-		Evidence: snapshotEvidence("signals:FNG-BELOW-40"), Payload: map[string]any{"description": "Revisar el CSV"}, Confidence: agents.ConfidenceHigh}
+		Evidence: snapshotEvidence("signals:FNG-BELOW-40"), Payload: featurePayload(), Confidence: agents.ConfidenceHigh}
 	out.Ideas = []agents.AnalystIdea{feature}
 	requireNoProblems(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, companySnapshot()))
 
@@ -129,6 +129,68 @@ func TestValidateAnalystOutputValid(t *testing.T) {
 	requireNoProblems(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, snapshot))
 	out.Ideas[0].Evidence = snapshotEvidence("callbacks:NoExiste")
 	requireProblem(t, agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, snapshot), "no existe en el snapshot")
+}
+
+// featurePayload payload minimo valido de una propuesta FEATURE
+func featurePayload() map[string]any {
+	return map[string]any{"description": "Revisar el CSV", "benefit": "Las condiciones de Trends vuelven a leer datos", "work": "Subir el CSV de nuevo"}
+}
+
+func TestValidateFeaturePayload(t *testing.T) {
+	t.Parallel()
+
+	newValue := func() map[string]any {
+		return map[string]any{"value": "T10Y2Y", "meaning": "Tasa a 10 años menos tasa a 2 años"}
+	}
+	tests := []struct {
+		name string
+		edit func(payload map[string]any)
+		want string
+	}{
+		{"sin valores nuevos", func(payload map[string]any) {
+			delete(payload, "api")
+			delete(payload, "parameter")
+			delete(payload, "values")
+		}, ""},
+		{"con valores nuevos", func(payload map[string]any) {}, ""},
+		{"sin descripcion", func(payload map[string]any) { delete(payload, "description") }, "falta payload.description"},
+		{"sin beneficio", func(payload map[string]any) { payload["benefit"] = " " }, "falta payload.benefit"},
+		{"sin trabajo", func(payload map[string]any) { delete(payload, "work") }, "falta payload.work"},
+		{"valores sin api", func(payload map[string]any) { delete(payload, "api") }, "falta payload.api"},
+		{"valores sin parametro", func(payload map[string]any) { delete(payload, "parameter") }, "falta payload.parameter"},
+		{"api inexistente", func(payload map[string]any) { payload["api"] = "NO-EXISTE" }, `payload.api "NO-EXISTE" no existe`},
+		{"api sin valores", func(payload map[string]any) { delete(payload, "values") }, "payload.values debe ser una lista"},
+		{"valores como texto", func(payload map[string]any) { payload["values"] = "T10Y2Y" }, "payload.values debe ser una lista"},
+		{"valor que no es objeto", func(payload map[string]any) { payload["values"] = []any{"T10Y2Y"} }, "values[0]: falta payload.value"},
+		{"valor sin significado", func(payload map[string]any) {
+			payload["values"] = []any{newValue(), map[string]any{"value": "DFII10"}}
+		}, "values[1]: falta payload.meaning"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			payload := featurePayload()
+			payload["api"] = "FRED-SERIES"
+			payload["parameter"] = "series_id"
+			payload["values"] = []any{newValue()}
+			tt.edit(payload)
+
+			snapshot := companySnapshot()
+			snapshot.Apis = []agents.SnapshotApi{{Tag: "FRED-SERIES"}}
+			idea := agents.AnalystIdea{Kind: cmm.AgentProposalTypeFeature.Tag, Title: "Permitir series nuevas", Rationale: "Las cuatro condiciones de Trends fallan siempre",
+				Evidence: snapshotEvidence("apis:FRED-SERIES"), Payload: payload, Confidence: agents.ConfidenceHigh}
+			out := agents.AnalystOutput{Role: agents.RoleMacroeconomist, Summary: "Regimen de miedo con la FED en pausa", Ideas: []agents.AnalystIdea{idea}}
+
+			problems := agents.ValidateAnalystOutput(out, agents.RoleMacroeconomist, snapshot)
+			if tt.want == "" {
+				requireNoProblems(t, problems)
+				return
+			}
+			requireProblem(t, problems, tt.want)
+		})
+	}
 }
 
 func TestValidateAnalystOutputProblems(t *testing.T) {
