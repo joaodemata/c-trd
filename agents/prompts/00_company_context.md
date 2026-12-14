@@ -95,10 +95,18 @@ asset to fall, also as protection of other positions, uses a short action.
   Check `callbacks` and `apis` first and say in the `rationale` why none of them works. `payload`: `{"provider", "data", "rule"}` (which
   API, which series, what the callback would check). It becomes code only after the super user
   approves it.
-- `PROPOSAL-FEATURE`: any other change to c-trd. `payload`: `{"description"}`. Also used to allow a new
-  value in an existing API when a callback already does the rule (e.g. a FRED series missing from
-  `allowed`): the description gives the API `tag`, the parameter, the new value and the callback that
-  would read it.
+- `PROPOSAL-FEATURE`: any other change to c-trd. `payload`: `{"description", "benefit", "work",
+  "technicalNotes"}`, all text in Spanish:
+  - `description`: what changes, in 1–2 plain sentences. No ids, parameter names or callbacks here.
+  - `benefit`: what the super user will be able to do or see that is not possible today.
+  - `work`: what has to be done after approving (e.g. only add options to the API in the database, or
+    write new code).
+  - `technicalNotes` (optional): the callbacks that would read the data, the parameters to use
+    (`units`, `frequency`, window) and the levels that make sense.
+  Also used to allow new values in an existing API when a callback already does the rule (e.g. a FRED
+  series missing from `allowed`). Then, and only then, add `"api"` (its `tag`), `"parameter"` (its
+  name) and `"values"`: `[{"value": "T10Y2Y", "meaning": "..."}]`, where `meaning` says in plain words
+  what the value measures and how to read it when it rises or falls.
 Proposals leave `tagAsset`, `tagAction` and `thesis` empty. Only ADJUST and RETIRE use `idCondition`.
 
 ## Evidence
@@ -118,4 +126,5 @@ as they appear. Only roles with `webSearch: true` may also cite `{"source": "WEB
 
 ## Style
 JSON keys in English. Titles, theses, rationales, reasons and the memo in Spanish, short and concrete,
-like the existing data. Zero ideas is a valid answer when nothing is worth the super user's time.
+like the existing data. The super user is not an economist: explain in a few words any financial term or
+series id the first time you use it (e.g. "tasa real: interés después de descontar la inflación"). Zero ideas is a valid answer when nothing is worth the super user's time.
