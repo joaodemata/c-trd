@@ -15,7 +15,9 @@ import (
 	"c_trd/services"
 	"c_trd/tests/testutil"
 
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func pointValues(points []providers.GoogleTrendsFilePoint) []float64 {
@@ -889,4 +891,127 @@ func TestWebhookConditionExpiresAtService(t *testing.T) {
 	if got := services.WebhookConditionExpiresAtService(models.ConditionsModelType{IntervalSeconds: &zero}, executedAt); got != nil {
 		t.Errorf("con interval_seconds 0 vencimiento = %v, se esperaba nil (no vence)", *got)
 	}
+}
+
+// Pruebas con MongoDB: usan testutil.RequireMongo, no pueden ser paralelas porque comparten la base
+
+// mongoOpportunity oportunidad con el status y la fecha de expiracion enviados
+func mongoOpportunity(status cmm.CatalogStatus, expiration time.Time, logicalDelete bool) models.OpportunitiesModelType {
+	return models.OpportunitiesModelType{
+		ID:             primitive.NewObjectID(),
+		IDTrigger:      primitive.NewObjectID(),
+		IDStatus:       status.ID,
+		TagStatus:      status.Tag,
+		Status:         status.Name,
+		ExpirationDate: expiration,
+		LogicalDelete:  logicalDelete,
+	}
+}
+
+func TestExpireOpportunitiesService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	ongoingExpired := mongoOpportunity(cmm.OpportunityStatusOngoing, now.Add(-time.Hour), false)
+	ongoingExpiresNow := mongoOpportunity(cmm.OpportunityStatusOngoing, now, false)
+	ongoingFuture := mongoOpportunity(cmm.OpportunityStatusOngoing, now.Add(time.Hour), false)
+	activeExpired := mongoOpportunity(cmm.OpportunityStatusActive, now.Add(-time.Hour), false)
+	deletedExpired := mongoOpportunity(cmm.OpportunityStatusOngoing, now.Add(-time.Hour), true)
+	testutil.InsertDocuments(t, models.OpportunitiesModel, ongoingExpired, ongoingExpiresNow, ongoingFuture, activeExpired, deletedExpired)
+
+	modified, err := services.ExpireOpportunitiesService(now)
+	testutil.RequireEmptyError(t, err)
+	if modified != 2 {
+		t.Errorf("modificadas = %d, se esperaban 2", modified)
+	}
+
+	tests := []struct {
+		name    string
+		id      primitive.ObjectID
+		wantTag string
+	}{
+		{"en curso vencida", ongoingExpired.ID, cmm.OpportunityStatusExpired.Tag},
+		{"en curso que vence justo ahora", ongoingExpiresNow.ID, cmm.OpportunityStatusExpired.Tag},
+		{"en curso sin vencer", ongoingFuture.ID, cmm.OpportunityStatusOngoing.Tag},
+		{"activa vencida no se toca", activeExpired.ID, cmm.OpportunityStatusActive.Tag},
+		{"borrada no se toca", deletedExpired.ID, cmm.OpportunityStatusOngoing.Tag},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got models.OpportunitiesModelType
+			if err := models.OpportunitiesModel.FindOne(testutil.MongoContext(t), bson.M{"_id": tt.id}).Decode(&got); err != nil {
+				t.Fatalf("no se encontro la oportunidad: %v", err)
+			}
+			if got.TagStatus != tt.wantTag {
+				t.Errorf("tag_status = %s, se esperaba %s", got.TagStatus, tt.wantTag)
+			}
+			if tt.wantTag == cmm.OpportunityStatusExpired.Tag && (got.IDStatus != cmm.OpportunityStatusExpired.ID || !got.LastUpdatedAt.Equal(now)) {
+				t.Errorf("id_status = %s y last_updated_at = %v, se esperaban %s y %v", got.IDStatus.Hex(), got.LastUpdatedAt, cmm.OpportunityStatusExpired.ID.Hex(), now)
+			}
+		})
+	}
+}
+
+func TestDeletePortfolioService_Mongo(t *testing.T) {
+	idOwner := primitive.NewObjectID()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	// seed inserta un portfolio del dueño con 2 transacciones y otro portfolio con 1 transaccion
+	seed := func(t *testing.T) (models.PortfolioModelType, models.PortfolioModelType) {
+		t.Helper()
+		target := models.PortfolioModelType{ID: primitive.NewObjectID(), RecordOwnerData: models.RecordOwnerData{IDUser: idOwner}, Tag: "TARGET", Assets: []models.PortfolioAsset{}}
+		other := models.PortfolioModelType{ID: primitive.NewObjectID(), RecordOwnerData: models.RecordOwnerData{IDUser: idOwner}, Tag: "OTHER", Assets: []models.PortfolioAsset{}}
+		testutil.InsertDocuments(t, models.PortfolioModel, target, other)
+
+		transactions := []any{}
+		for _, idPortfolio := range []primitive.ObjectID{target.ID, target.ID, other.ID} {
+			transaction := portfolioTx(primitive.NewObjectID(), cmm.CatalogStatus{Tag: "BUY"}, 1, 1, 100, 0)
+			transaction.IDPortfolio = idPortfolio
+			transactions = append(transactions, transaction)
+		}
+		testutil.InsertDocuments(t, models.PortfolioTransactionsModel, transactions...)
+		return target, other
+	}
+
+	// countDeleted cuenta los documentos con borrado logico de la coleccion que cumplen el filtro
+	countDeleted := func(t *testing.T, collection *mongo.Collection, filter bson.M) int64 {
+		t.Helper()
+		filter["logical_delete"] = true
+		count, err := collection.CountDocuments(testutil.MongoContext(t), filter)
+		if err != nil {
+			t.Fatalf("no se pudo contar en %s: %v", collection.Name(), err)
+		}
+		return count
+	}
+
+	t.Run("borra el portfolio y solo sus transacciones", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		target, other := seed(t)
+
+		err := services.DeletePortfolioService(target.ID, idOwner, now)
+		testutil.RequireEmptyError(t, err)
+
+		if got := countDeleted(t, models.PortfolioModel, bson.M{"_id": target.ID}); got != 1 {
+			t.Errorf("portfolio borrado = %d, se esperaba 1", got)
+		}
+		if got := countDeleted(t, models.PortfolioTransactionsModel, bson.M{"id_portfolio": target.ID}); got != 2 {
+			t.Errorf("transacciones borradas del portfolio = %d, se esperaban 2", got)
+		}
+		if got := countDeleted(t, models.PortfolioModel, bson.M{"_id": other.ID}) + countDeleted(t, models.PortfolioTransactionsModel, bson.M{"id_portfolio": other.ID}); got != 0 {
+			t.Errorf("documentos borrados del otro portfolio = %d, se esperaban 0", got)
+		}
+	})
+
+	t.Run("de otro usuario no borra nada", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		target, _ := seed(t)
+
+		err := services.DeletePortfolioService(target.ID, primitive.NewObjectID(), now)
+		testutil.RequireTrackingCode(t, err, "SOPRE085")
+
+		if got := countDeleted(t, models.PortfolioModel, bson.M{}) + countDeleted(t, models.PortfolioTransactionsModel, bson.M{}); got != 0 {
+			t.Errorf("documentos borrados = %d, se esperaban 0", got)
+		}
+	})
 }
