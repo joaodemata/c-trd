@@ -13,7 +13,7 @@ CTRD is a core to raise market opportunities for medium-large term.
 ```bash
 go build ./...              # build
 go build ./... && go vet ./... && gofmt -l .                         # run the server developer
-go test ./...               # unit tests (no MongoDB or network needed)
+go test ./...               # unit tests (no network needed; MongoDB tests start their own mongod and skip without it)
 go test -coverpkg=./... -coverprofile=cover.out ./tests/... && go tool cover -func=cover.out   # coverage
 ```
 
@@ -66,7 +66,7 @@ go test -coverpkg=./... -coverprofile=cover.out ./tests/... && go tool cover -fu
 ## Rules for Claude
 
 - Run `go build ./... && go vet ./... && gofmt -l.` and `go test ./...` before saying a task is done.
-- When adding or changing logic that does not need MongoDB (callbacks, parsers, validators, middlewares, cron decisions), add or update its unit tests under `tests/<package>/` following `TESTING.md`; never put `_test.go` files next to the code. Assert errors by tracking code with `testutil.RequireTrackingCode`.
+- When adding or changing logic (callbacks, parsers, validators, middlewares, cron decisions, and services that query MongoDB: see "Tests with MongoDB" in `TESTING.md`), add or update its unit tests under `tests/<package>/` following `TESTING.md`; never put `_test.go` files next to the code. Assert errors by tracking code with `testutil.RequireTrackingCode`.
 - Don't add dependencies without asking.
 - Don't edit generated files or `.env`/secrets.
 - Make small, focused changes; don't refactor unrelated code.
