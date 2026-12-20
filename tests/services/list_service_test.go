@@ -7,6 +7,7 @@ import (
 	cmm "c_trd/common"
 	"c_trd/models"
 	"c_trd/services"
+	"c_trd/tests/testutil"
 
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -213,5 +214,43 @@ func TestBuildPortfolioRoiService_EmptyPortfolio(t *testing.T) {
 	}
 	if roi.Partial || roi.Totals.RoiOnInvested != nil || roi.Totals.RoiOnEquity != nil {
 		t.Errorf("roi = %+v, un portfolio vacio no tiene ROI", roi.Totals)
+	}
+}
+
+// Pruebas con MongoDB: usan testutil.RequireMongo, no pueden ser paralelas porque comparten la base
+
+func TestGetCatalogByTagService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+
+	testutil.InsertCatalogs(t, cmm.CatalogTypeVisibility, cmm.VisibilityPrivate, cmm.VisibilityPublic)
+	deleted := models.CatalogsModelType{
+		ID:            primitive.NewObjectID(),
+		TypeCatalog:   cmm.CatalogTypeVisibility,
+		Tag:           "VISIBILITY_DELETED",
+		Name:          "Borrado",
+		LogicalDelete: true,
+	}
+	testutil.InsertDocuments(t, models.CatalogsModel, deleted)
+
+	tests := []struct {
+		name        string
+		tag         string
+		typeCatalog string
+		wantID      primitive.ObjectID
+	}{
+		{"existe", cmm.VisibilityPublic.Tag, cmm.CatalogTypeVisibility, cmm.VisibilityPublic.ID},
+		{"otro type_catalog", cmm.VisibilityPublic.Tag, cmm.CatalogTypeGenericStatus, primitive.NilObjectID},
+		{"borrado logico", deleted.Tag, cmm.CatalogTypeVisibility, primitive.NilObjectID},
+		{"no existe", "VISIBILITY_NONE", cmm.CatalogTypeVisibility, primitive.NilObjectID},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := services.GetCatalogByTagService(tt.tag, tt.typeCatalog)
+			testutil.RequireEmptyError(t, err)
+			if got.ID != tt.wantID {
+				t.Errorf("id = %s, se esperaba %s", got.ID.Hex(), tt.wantID.Hex())
+			}
+		})
 	}
 }
