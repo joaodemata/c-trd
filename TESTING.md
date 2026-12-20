@@ -1,7 +1,8 @@
 # Unit tests
 
-Unit tests run without MongoDB or internet access: `go test ./...` must pass on any freshly cloned
-machine.
+Unit tests run without internet access: `go test ./...` must pass on any freshly cloned machine.
+Tests that need MongoDB start their own temporary server and are skipped when MongoDB is not
+installed (see [Tests with MongoDB](#tests-with-mongodb)).
 
 ```bash
 go test ./...                                          # all tests
@@ -19,7 +20,7 @@ All tests live under `tests/`, mirroring the project packages:
 
 ```
 tests/
-  testutil/                 shared helpers (testutil.go is the only non-test file)
+  testutil/                 shared helpers (testutil.go and mongo.go are the only non-test files)
   common/                   error_handler_test.go, format_validator_test.go, ...
   cronjobs/                 check_conditions_test.go
   models/                   opportunities_model_test.go
@@ -108,16 +109,49 @@ func TestMyCallback(t *testing.T) {
 | `models/` constructors | Yes | Directly |
 | `services/` pure logic (parsers, files) | Yes | Directly, `t.TempDir()` for files |
 | `data_validates/` paths that fail before querying MongoDB (Authorization header without token) | Yes | `httptest.NewRecorder` + `testutil.NextSpy` |
-| `services/` Mongo queries, `data_validates/`, `controllers/` | No | Integration tests against a real MongoDB (pending) |
+| `services/` Mongo queries and transactions | Yes (started) | Temporary MongoDB, see below |
+| `data_validates/`, `controllers/` against the database | Not yet | Temporary MongoDB, see below |
 
 Mongo queries are not faked with mocks: a mock of the driver proves that the expected query was
-written, not that the query does the right thing. Those belong in integration tests, kept apart with
-the `//go:build integration` build tag and run with `go test -tags integration ./...` against a test
-replica set, since transactions require one.
+written, not that the query does the right thing. They run against a real, temporary MongoDB.
+
+## Tests with MongoDB
+
+The package's `TestMain` calls `testutil.RunWithMongo`. Before the tests it starts a `mongod` with a
+temporary folder and a free port, as a one-node replica set (`rs0`), because transactions don't work
+on a standalone server. It connects `cmm.Database`, `cmm.AppConfig` and every collection of
+`models.RegistryList`. After the tests it stops the server and deletes its data. Each test package
+gets its own server, so packages don't share data.
+
+```go
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunWithMongo(m))
+}
+```
+
+- **Finding the server**, in this order: `JM_CTRD_TEST_MONGOD` (path to `mongod`), `mongod` on the
+  PATH, the Windows installs in `C:\Program Files\MongoDB\Server\<version>\bin` (newest version),
+  and last Docker with `mongo:8.0`, the production image. If none is found the tests that need
+  MongoDB are skipped and the rest run, so the Docker image build (`go test ./...` in the
+  Dockerfile) still passes. `JM_CTRD_TEST_MONGO=off` skips them on purpose.
+- **Interrupted runs** (Ctrl+C, panic) leave the server running; the next run stops and deletes
+  servers whose test process no longer exists.
+- **Every test starts with `testutil.RequireMongo(t)`**: it skips the test without MongoDB and empties
+  every collection (indexes are kept). A table test calls it once at the top, or in each subtest if
+  every case needs an empty database.
+- **No `t.Parallel()`** in tests that use MongoDB: they share the database.
+- **Data**: insert it with `testutil.InsertDocuments(t, models.XModel, docs...)` and catalogs with
+  `testutil.InsertCatalogs(t, cmm.CatalogTypeX, cmm.SomeStatus, ...)`, which uses the same fixed ids
+  as `common/constants.go` and the `scripts/`. Read back with the collection and
+  `testutil.MongoContext(t)`. Indexes from the `scripts/` are not created: a test that depends on one
+  creates it.
+- **Naming**: the test name ends in `_Mongo` (`TestExpireOpportunitiesService_Mongo`), so
+  `go test ./tests/services/ -run _Mongo -v` runs only those.
+- Nothing under `tests/` is compiled into the production binaries.
 
 ## When to add tests
 
 - **New callback**: save a real provider response in `testdata/` and cover the exact threshold, both
   sides of it and the provider's error messages.
 - **Bug fix**: first a test that reproduces the bug and fails, then the fix.
-- **New tracking code**: if the function can be tested without MongoDB, add the case that produces it.
+- **New tracking code**: add the case that produces it (with `testutil.RequireMongo` if it needs the database).
