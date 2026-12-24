@@ -33,7 +33,18 @@ type AppConfigType struct {
 	config        interface{}
 }
 
+// ConnectDB conecta a MongoDB, inicializa las colecciones de los modelos y lo anuncia en la consola (servidor HTTP)
 func ConnectDB(modelsToInit []ModelRegistry) *mongo.Database {
+	database := OpenDB(modelsToInit)
+	fmt.Println("Connection to MongoDB succesfull")
+	fmt.Println("Connection to DB", database.Name())
+	fmt.Println("All models initialized abstractly.")
+	return database
+}
+
+// OpenDB igual que ConnectDB pero sin mensajes en la consola: para procesos que corren cada minuto (backtester). Los
+// errores de conexion siguen terminando el proceso con log.Fatal
+func OpenDB(modelsToInit []ModelRegistry) *mongo.Database {
 	err := godotenv.Load()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -57,15 +68,11 @@ func ConnectDB(modelsToInit []ModelRegistry) *mongo.Database {
 		log.Fatal("Connection failed to MongoDB:", err)
 	}
 
-	fmt.Println("Connection to MongoDB succesfull")
-
 	dbName := os.Getenv("JM_CTRD_MDB_NAME")
 
 	if dbName == "" {
 		dbName = "test"
 	}
-
-	fmt.Println("Connection to DB", dbName)
 
 	database := client.Database(dbName)
 
@@ -74,8 +81,6 @@ func ConnectDB(modelsToInit []ModelRegistry) *mongo.Database {
 	for _, model := range modelsToInit {
 		*model.Ptr = database.Collection(model.Name)
 	}
-
-	fmt.Println("All models initialized abstractly.")
 
 	return database
 }
