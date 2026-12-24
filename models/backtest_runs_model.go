@@ -45,7 +45,7 @@ type BacktestConditionState struct {
 // BacktestTrade una oportunidad simulada de una variante. Los campos de entrada y salida son null si no hubo operacion
 type BacktestTrade struct {
 	Variant    string    `bson:"variant" json:"variant" description:"TRIGGER_ONLY o WITH_CONDITIONS"`
-	SignalAt   time.Time `bson:"signal_at" json:"signalAt" description:"Apertura de la vela con CTRD_SIGNAL=1 (UTC)"`
+	SignalAt   time.Time `bson:"signal_at" json:"signalAt" description:"Apertura de la vela con la alerta de entrada (UTC)"`
 	StopLoss   float64   `bson:"stop_loss" json:"stopLoss"`
 	TakeProfit float64   `bson:"take_profit" json:"takeProfit"`
 	// Momento (cierre de vela) en que todas las condiciones se cumplieron, solo WITH_CONDITIONS
@@ -69,7 +69,7 @@ type BacktestTrade struct {
 // BacktestMetrics metricas de una variante. Las de resultado solo usan las operaciones cerradas (TP, SL y EXPIRED);
 // son null si no hay ninguna
 type BacktestMetrics struct {
-	Signals        int `bson:"signals" json:"signals" description:"Velas con CTRD_SIGNAL=1"`
+	Signals        int `bson:"signals" json:"signals" description:"Velas con alerta de entrada del pine_code"`
 	SkippedSignals int `bson:"skipped_signals" json:"skippedSignals" description:"Señales con una oportunidad del trigger abierta, como el hook en vivo"`
 	TradeCount     int `bson:"trade_count" json:"tradeCount" description:"Operaciones cerradas"`
 	Wins           int `bson:"wins" json:"wins" description:"Operaciones con R mayor a 0"`

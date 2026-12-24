@@ -1190,7 +1190,6 @@ func BacktestDatasetUploadController() http.HandlerFunc {
 			"firstBarAt": dataset.FirstBarAt,
 			"lastBarAt":  dataset.LastBarAt,
 			"gaps":       dataset.Gaps,
-			"signalTags": dataset.SignalTags,
 		}
 
 		res.Send(http.StatusCreated, "SUCCESS", "Dataset de backtest guardado", "COPR018", data)
