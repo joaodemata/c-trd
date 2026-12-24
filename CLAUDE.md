@@ -70,7 +70,8 @@ go test -coverpkg=./... -coverprofile=cover.out ./tests/... && go tool cover -fu
 - Don't add dependencies without asking.
 - Don't edit generated files or `.env`/secrets.
 - Make small, focused changes; don't refactor unrelated code.
-- Ask before changing model schemas or DB indexes. Every index is defined only in `scripts/ensure_indexes.js` (the deploy runs it); never add `createIndex` to other scripts or to Go code.
+- Ask before changing model schemas or DB indexes.
+- Every new index (or a change to an existing one) must be added to `INDEXES` in `scripts/ensure_indexes.js`, the only place where indexes are defined; the deploy runs it in every environment. Never add `createIndex` to other scripts or to Go code. A test that needs an index creates it with `testutil.CreateIndex`.
 - Never compare `*ErrorHandler` with `nil` (neither `err != nil` nor `return x, nil`); always check `!err.IsEmtpy()` and return `cmm.NewEmptyErrorHandler()`. The method name is spelled `IsEmtpy` on purpose: don't rename it.
 - Tracking codes can not be a parameter of any function, any function with error must have his own tracking code
 - Don't create new files in `services/`. Put new services in `list_service.go` (reads/GETs from the database, tracking codes `SLISE<nnn>`) or `operation_service.go` (inserts, updates and the logic that prepares them, tracking codes `SOPRE<nnn>`). Only use another existing service file when it clearly fits better (e.g. a client of an external API like `alpha_vantage_service.go`)
