@@ -264,3 +264,81 @@ func TestPineCodeFailedInfrastructure(t *testing.T) {
 		t.Errorf("PineCodeFailed(vacio) = true, se esperaba false")
 	}
 }
+
+func TestTranslatePineForBacktest(t *testing.T) {
+	t.Parallel()
+
+	split := `__ctrd_req_0_0() =>
+    [__ctrd_t0, __ctrd_t1] = f()
+    __ctrd_t0
+a = request.security(syminfo.tickerid, '1W', __ctrd_req_0_0(), lookahead=barmerge.lookahead_off)
+__ctrd_req_0_1() =>
+    [__ctrd_t0, __ctrd_t1] = f()
+    __ctrd_t1
+b = request.security(syminfo.tickerid, '1W', __ctrd_req_0_1(), lookahead=barmerge.lookahead_off)`
+
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{"temporalidad sin numero", `x = request.security(s, "W", close)`, `x = request.security(s, "1W", close)`},
+		{"temporalidad D y M", `x = request.security(s, 'D', close) + request.security(s, "M", close)`, `x = request.security(s, '1D', close) + request.security(s, "1M", close)`},
+		{"temporalidad con nombre", `x = request.security(s, timeframe = "W", expression = close)`, `x = request.security(s, timeframe = "1W", expression = close)`},
+		{"temporalidad con numero no cambia", `x = request.security(s, "1W", close)`, `x = request.security(s, "1W", close)`},
+		{"temporalidad variable no cambia", `x = request.security(s, tf, close)`, `x = request.security(s, tf, close)`},
+		{"tupla de una funcion", `[a, b] = request.security(syminfo.tickerid, 'W', f(), lookahead=barmerge.lookahead_off)`, split},
+		{"tupla de una funcion con mas codigo", "x = 1\n[a, b] = request.security(syminfo.tickerid, 'W', f(), lookahead=barmerge.lookahead_off)\ny = a", "x = 1\n" + split + "\ny = a"},
+		{"tupla con _", `[_, b] = request.security(s, "1W", f())`, "__ctrd_req_0_1() =>\n    [__ctrd_t0, __ctrd_t1] = f()\n    __ctrd_t1\nb = request.security(s, \"1W\", __ctrd_req_0_1())"},
+		{"tupla literal no cambia", `[a, b] = request.security(s, "1W", [close, open])`, `[a, b] = request.security(s, "1W", [close, open])`},
+		{"tupla indentada no cambia", "if x\n    [a, b] = request.security(s, \"1W\", f())", "if x\n    [a, b] = request.security(s, \"1W\", f())"},
+		{"tupla con algo despues no cambia", `[a, b] = request.security(s, "1W", f()) // nota`, `[a, b] = request.security(s, "1W", f()) // nota`},
+		{"en un comentario no cambia", `x = close // request.security(s, "W", close)`, `x = close // request.security(s, "W", close)`},
+		{"en un texto no cambia", `msg = "request.security(s, 'W', close)"`, `msg = "request.security(s, 'W', close)"`},
+		{"lower_tf no cambia", `x = request.security_lower_tf(s, "W", close)`, `x = request.security_lower_tf(s, "W", close)`},
+		{"parentesis sin cerrar no cambia", `x = request.security(s, "W"`, `x = request.security(s, "W"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := backtest.TranslatePineForBacktest(tt.code); got != tt.want {
+				t.Errorf("TranslatePineForBacktest(%q) =\n%s\nse esperaba\n%s", tt.code, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTranslatePineForBacktestRunner con el pine_runner real, el codigo traducido lee las velas semanales (lunes a
+// domingo) y mensuales del simbolo del grafico, cada una recien en su ultima vela diaria. Se omite sin pine_runner
+func TestTranslatePineForBacktestRunner(t *testing.T) {
+	t.Parallel()
+
+	bin := backtest.PineRunnerBin()
+	if _, err := exec.LookPath(bin); err != nil {
+		t.Skipf("pine_runner no disponible (%s): compila tools/pine_runner y define %s", bin, cmm.BacktestPineRunnerBinEnv)
+	}
+
+	code := `//@version=6
+indicator("CTRD test")
+f() =>
+    [close, open]
+[weeklyClose, weeklyOpen] = request.security(syminfo.tickerid, 'W', f(), lookahead=barmerge.lookahead_off)
+monthlyClose = request.security(syminfo.tickerid, "M", close)
+if bar_index == 2 or bar_index == 3 or bar_index == 9 or bar_index == 10 or bar_index == 29 or bar_index == 30
+    alert(str.tostring(weeklyClose) + "/" + str.tostring(weeklyOpen) + "/" + str.tostring(monthlyClose), alert.freq_once_per_bar_close)
+`
+	// 2026-01-01 es jueves: la primera semana son las velas 0-3 (jueves a domingo) y la segunda las 4-10. Enero
+	// termina en la vela 30, a mitad de la semana del 26 de enero (velas 25-31)
+	alerts, err := backtest.RunPineScript(bin, backtest.TranslatePineForBacktest(code), pineBars(35), 24*time.Hour)
+	testutil.RequireEmptyError(t, err)
+
+	want := map[int]string{2: "NaN/NaN/NaN", 3: "103/100/NaN", 9: "103/100/NaN", 10: "110/104/NaN", 29: "124/118/NaN", 30: "124/118/130"}
+	if len(alerts) != len(want) {
+		t.Fatalf("alertas = %+v, se esperaban %d", alerts, len(want))
+	}
+	for _, alert := range alerts {
+		if alert.Message != want[alert.Bar] {
+			t.Errorf("vela %d: %q, se esperaba %q", alert.Bar, alert.Message, want[alert.Bar])
+		}
+	}
+}
