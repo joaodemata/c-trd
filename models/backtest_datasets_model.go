@@ -18,9 +18,9 @@ type BacktestGap struct {
 	MissingBars int       `bson:"missing_bars" json:"missingBars" description:"Velas que faltan segun la temporalidad"`
 }
 
-// BacktestDatasetsModelType CSV "Export chart data" de TradingView de un asset y una temporalidad. Trae las velas y
-// las columnas CTRD_SIGNAL_<tag>, CTRD_SL_<tag> y CTRD_TP_<tag> de cada trigger que estaba en el grafico. Hay uno por
-// asset y temporalidad: subir otro reemplaza el archivo del dataset pero el anterior queda guardado por su SHA-256
+// BacktestDatasetsModelType CSV "Export chart data" de TradingView de un asset y una temporalidad: solo se usan las
+// velas, las señales de cada trigger salen de ejecutar su pine_code sobre ellas. Hay uno por asset y temporalidad:
+// subir otro reemplaza el archivo del dataset pero el anterior queda guardado por su SHA-256
 type BacktestDatasetsModelType struct {
 	ID primitive.ObjectID `bson:"_id,omitempty" json:"id,omitempty"`
 	// Asset
@@ -41,7 +41,6 @@ type BacktestDatasetsModelType struct {
 	LastBarAt        time.Time     `bson:"last_bar_at" json:"lastBarAt" description:"Apertura de la ultima vela (UTC)"`
 	AllowSessionGaps bool          `bson:"allow_session_gaps" json:"allowSessionGaps" description:"Se aceptaron huecos entre velas (mercados con sesiones)"`
 	Gaps             []BacktestGap `bson:"gaps" json:"gaps" description:"Huecos aceptados, [] si no hay"`
-	SignalTags       []string      `bson:"signal_tags" json:"signalTags" description:"Tags de los triggers con columnas en el CSV"`
 	// Usuario que subio el archivo
 	RecordOwnerData `bson:",inline"`
 
@@ -65,7 +64,6 @@ type BacktestDatasetFileData struct {
 	LastBarAt        time.Time
 	AllowSessionGaps bool
 	Gaps             []BacktestGap
-	SignalTags       []string
 }
 
 // Model pointer
@@ -73,17 +71,13 @@ var BacktestDatasetsModel *mongo.Collection
 
 // CONSTRUCTORS
 
-// NewBacktestDatasetModel crea el dataset de un asset y una temporalidad. gaps y signalTags nil se guardan como []
+// NewBacktestDatasetModel crea el dataset de un asset y una temporalidad. gaps nil se guarda como []
 func NewBacktestDatasetModel(asset AssetsModelType, timeframe CatalogsModelType, file BacktestDatasetFileData, owner RecordOwnerData) (BacktestDatasetsModelType, *cmm.ErrorHandler) {
 	now := time.Now().UTC()
 
 	gaps := file.Gaps
 	if gaps == nil {
 		gaps = []BacktestGap{}
-	}
-	signalTags := file.SignalTags
-	if signalTags == nil {
-		signalTags = []string{}
 	}
 
 	return BacktestDatasetsModelType{
@@ -102,7 +96,6 @@ func NewBacktestDatasetModel(asset AssetsModelType, timeframe CatalogsModelType,
 		LastBarAt:               file.LastBarAt.UTC(),
 		AllowSessionGaps:        file.AllowSessionGaps,
 		Gaps:                    gaps,
-		SignalTags:              signalTags,
 		RecordOwnerData:         owner,
 
 		// Auditoría

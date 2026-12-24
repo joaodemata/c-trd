@@ -172,10 +172,9 @@ func composerJSON(tag string) string {
 		tag, fakeIDAsset, fakeIDAction, fakeIDCondition, fakeIDTimeframe, fakeIDVisib, fakeIDCondition)
 }
 
-// pineJSON salida valida del Pine Author con los plot del backtest titulados con el tag del trigger
-func pineJSON(tag string) string {
+// pineJSON salida valida del Pine Author
+func pineJSON() string {
 	out := validPine()
-	out.PineIndicator = agents.RetagPinePlots(out.PineIndicator, pineTriggerTag, tag)
 	out.RiskLogic = agents.RiskLogic{StopLossMethod: "2 ATR", TakeProfitMethod: "2R y 3R", PlannedRR: 3}
 	out.AlertSetup = "Alerta en cierre de vela"
 	out.Changes = []string{}
@@ -206,7 +205,7 @@ func TestRunnerSuccess(t *testing.T) {
 	llm := &scriptedLLM{inputs: map[string][]string{}, responses: map[string][]string{
 		"Condition Designer": {"no tengo json", designerJSON()},
 		"Trigger Composer":   {composerJSON("BTC-1D-FEAR"), composerJSON("BTC-1D-FEAR-V2")},
-		"Pine Author":        {pineJSON("BTC-1D-FEAR")},
+		"Pine Author":        {pineJSON()},
 	}}
 	runner, _ := newRunner(t, fake, llm)
 
@@ -257,12 +256,9 @@ func TestRunnerSuccess(t *testing.T) {
 	if len(fake.triggerBodies) != 2 || fake.triggerBodies[1]["tag"] != "BTC-1D-FEAR-V2" || !strings.Contains(fake.triggerBodies[1]["code"].(string), "{{ID_WEBHOOK}}") {
 		t.Errorf("triggers enviados = %v", fake.triggerBodies)
 	}
-	// El codigo reutilizado lleva el tag nuevo en los plot del backtest
-	if len(fake.triggerBodies) == 2 {
-		code := fake.triggerBodies[1]["code"].(string)
-		if !strings.Contains(code, `"CTRD_SIGNAL_BTC-1D-FEAR-V2"`) || strings.Contains(code, `"CTRD_SIGNAL_BTC-1D-FEAR"`) {
-			t.Errorf("los plot del backtest no cambiaron al tag nuevo: %s", code)
-		}
+	// El codigo se reutiliza tal cual cuando solo cambia el tag
+	if len(fake.triggerBodies) == 2 && fake.triggerBodies[0]["code"] != fake.triggerBodies[1]["code"] {
+		t.Errorf("el codigo reutilizado cambio: %v", fake.triggerBodies)
 	}
 }
 
@@ -294,7 +290,7 @@ func TestRunnerWebhookCondition(t *testing.T) {
 		"Condition Designer":    {designerWebhookJSON()},
 		"Pine Condition Author": {pineConditionJSON(invalid), pineConditionJSON(validPineCondition())},
 		"Trigger Composer":      {composerJSON("BTC-1D-DXY")},
-		"Pine Author":           {pineJSON("BTC-1D-DXY")},
+		"Pine Author":           {pineJSON()},
 	}}
 	runner, _ := newRunner(t, fake, llm)
 
@@ -348,7 +344,7 @@ func TestRunnerWebhookConditionPineFails(t *testing.T) {
 		"Condition Designer":    {designerWebhookJSON(), designerJSON()},
 		"Pine Condition Author": {pineConditionJSON(invalid), pineConditionJSON(invalid), pineConditionJSON(invalid)},
 		"Trigger Composer":      {composerJSON("BTC-1D-FEAR")},
-		"Pine Author":           {pineJSON("BTC-1D-FEAR")},
+		"Pine Author":           {pineJSON()},
 	}}
 	runner, _ := newRunner(t, fake, llm)
 

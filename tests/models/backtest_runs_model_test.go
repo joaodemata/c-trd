@@ -55,7 +55,7 @@ func TestNewBacktestDatasetModel(t *testing.T) {
 	if dataset.IDAsset != asset.ID || dataset.Asset != "Bitcoin" || dataset.TagCandlestickTimeframe != "4-HOURS" || dataset.RowCount != 10 {
 		t.Errorf("dataset = %+v", dataset)
 	}
-	if dataset.Gaps == nil || dataset.SignalTags == nil {
-		t.Errorf("gaps = %v y signalTags = %v, se esperaban [] en vez de nil", dataset.Gaps, dataset.SignalTags)
+	if dataset.Gaps == nil {
+		t.Errorf("gaps = nil, se esperaba []")
 	}
 }

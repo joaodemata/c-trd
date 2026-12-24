@@ -9,12 +9,15 @@ import (
 )
 
 // Simulacion de las oportunidades de un trigger sobre las velas del CSV, como el flujo en vivo:
-//   - Cada vela con señal crea una oportunidad. Mientras la oportunidad de la vela i este abierta (hasta la vela
+//   - Cada vela con alerta de entrada crea una oportunidad. Mientras la oportunidad de la vela i este abierta (hasta la vela
 //     i + max_candlestick_qty, como expiration_date en vivo) las nuevas señales se omiten, igual que el hook
 //   - TRIGGER_ONLY entra a la apertura de la vela siguiente a la señal
 //   - WITH_CONDITIONS consulta las condiciones al cierre de cada vela desde la señal; cuando todas se cumplen
 //     (ACTIVE) entra a la apertura de la vela siguiente. Si antes toca el stop loss o el take profit se cancela (setup
 //     invalidado) y si no se cumplen dentro de la ventana expira sin operacion
+//   - Una alerta con idCancel en una vela posterior a la señal cancela la oportunidad como el hook en vivo: en curso
+//     termina sin operacion y con la operacion abierta se sale al cierre de esa vela (si no toco antes un nivel). En
+//     ambos casos el trigger queda libre para una nueva señal desde esa misma vela
 //   - Con la operacion abierta: si una vela abre mas alla de un nivel se sale a la apertura (gap); si una vela toca el
 //     stop loss y el take profit se asume que primero toco el stop loss. Al terminar la vela i + max_candlestick_qty
 //     la operacion se cierra al cierre de esa vela
@@ -131,6 +134,10 @@ func simulateOpportunity(input SimulationInput, signalIndex int) (models.Backtes
 	}
 
 	trade = runTrade(input, trade, waited.entryIndex, lastIndex)
+	if trade.ExitReason == cmm.BacktestExitCanceled {
+		exitIndex := waited.entryIndex + trade.BarsHeld - 1
+		return trade, exitIndex - 1
+	}
 	return trade, lastIndex
 }
 
@@ -158,6 +165,10 @@ func waitForConditions(input SimulationInput, signalIndex int, lastIndex int) ac
 		}
 		// La vela de la señal ya cerro cuando llega la alerta, sus maximos y minimos no cuentan
 		if index > signalIndex && touchesLevels(input.Bars[index], signal, input.IsLong) {
+			return activation{conditions: conditions, exitReason: cmm.BacktestExitCanceled, exitIndex: index}
+		}
+		// La alerta de cancelacion llega al cierre de la vela, antes de consultar las condiciones
+		if index > signalIndex && input.Signals[index].Cancel {
 			return activation{conditions: conditions, exitReason: cmm.BacktestExitCanceled, exitIndex: index}
 		}
 		if index == lastIndex {
@@ -217,6 +228,10 @@ func runTrade(input SimulationInput, trade models.BacktestTrade, entryIndex int,
 
 		bar := input.Bars[index]
 		exit := barExit(bar, signal, index > entryIndex, slippage, input.IsLong)
+		// Sin tocar un nivel, una alerta de cancelacion cierra al cierre de la vela (orden a mercado)
+		if exit.reason == "" && input.Signals[index].Cancel {
+			exit = tradeExit{price: adversePrice(bar.Close, slippage, input.IsLong, false), level: bar.Close, reason: cmm.BacktestExitCanceled}
+		}
 		excursion = excursion.update(bar, exit, input.IsLong)
 		if exit.reason == "" && index < lastIndex {
 			continue

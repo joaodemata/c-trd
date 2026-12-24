@@ -160,15 +160,6 @@ const (
 	CodeWebhookPlaceholder = "{{ID_WEBHOOK}}"
 )
 
-// Prefijos de los titulos de los plot que el pine del trigger expone para el backtest. El titulo completo es el
-// prefijo + tag del trigger, asi varios triggers del mismo asset y temporalidad caben en un solo "Export chart data"
-// de TradingView sin que se repitan las columnas
-const (
-	BacktestSignalColumnPrefix     = "CTRD_SIGNAL_"
-	BacktestStopLossColumnPrefix   = "CTRD_SL_"
-	BacktestTakeProfitColumnPrefix = "CTRD_TP_"
-)
-
 // Eventos del websocket (typeEvent). Solo avisan que algo cambio, sin datos: cada cliente vuelve a consultar su
 // listado, asi no se envian registros a usuarios que no los pueden ver
 const (
@@ -361,6 +352,12 @@ const (
 	BacktestHistoryTimeout = 60 * time.Second
 	// Una evaluacion guardada sirve hasta este multiplo del intervalo de la condicion, despues el estado es desconocido
 	BacktestEvaluationMaxAgeIntervals = 2
+	// Variable de entorno con la ruta del binario tools/pine_runner, que ejecuta el pine_code del trigger sobre las velas
+	BacktestPineRunnerBinEnv = "JM_CTRD_PINE_RUNNER_BIN"
+	// Binario por defecto si la variable no existe: se busca en el PATH
+	BacktestPineRunnerDefaultBin = "pine_runner"
+	// Tiempo maximo de una ejecucion del pine_code de un trigger
+	BacktestPineRunnerTimeout = 2 * time.Minute
 )
 
 // Origen de los datos de las condiciones en un backtest (settings.condition_source)
@@ -395,7 +392,9 @@ const (
 	BacktestExitStopLoss   = "SL"
 	// Llego al final de las max_candlestick_qty velas con la operacion abierta: se cierra al cierre de la ultima vela
 	BacktestExitExpired = "EXPIRED"
-	// Toco el stop loss o el take profit mientras esperaba las condiciones (en curso): setup invalidado, sin operacion
+	// Cancelada por el trigger: toco el stop loss o el take profit o llego una alerta con idCancel mientras esperaba
+	// las condiciones (en curso, sin operacion), o llego una alerta con idCancel con la operacion abierta (se cierra al
+	// cierre de esa vela)
 	BacktestExitCanceled = "CANCELED"
 	// Las condiciones no se cumplieron dentro de la ventana: expiro sin operacion
 	BacktestExitNotActivated = "NOT_ACTIVATED"
