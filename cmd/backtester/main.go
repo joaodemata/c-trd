@@ -37,7 +37,8 @@ func main() {
 		}
 	}
 
-	db := cmm.ConnectDB(models.RegistryList)
+	// Sin los mensajes de conexion: corre cada minuto y el log solo debe tener las corridas procesadas
+	db := cmm.OpenDB(models.RegistryList)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -47,5 +48,7 @@ func main() {
 	}()
 
 	processed := backtest.ProcessQueuedBacktests(*maxRuns)
-	fmt.Printf("[BACKTEST] Corridas procesadas: %d\n", processed)
+	if processed > 0 {
+		fmt.Printf("[BACKTEST] Corridas procesadas: %d\n", processed)
+	}
 }
