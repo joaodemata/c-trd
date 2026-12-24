@@ -1,5 +1,6 @@
 // Prepara la base de datos para los agentes: catalogos (privilegio AGENT, GENERIC_STATUS STATUS-PENDING-FOR-APPROVE y
-// STATUS-NOT-APPROVED, AGENT_THESIS_STATUS y AGENT_RUN_STATUS), indices de agent_theses y agent_runs, y el usuario "claude" con privilegio AGENT.
+// STATUS-NOT-APPROVED, AGENT_THESIS_STATUS y AGENT_RUN_STATUS) y el usuario "claude" con privilegio AGENT.
+// Los indices estan en scripts/ensure_indexes.js (el deploy lo ejecuta).
 // Los ids son fijos para que el catalogo y el usuario sean los mismos en todos los ambientes.
 // Se puede ejecutar varias veces: los catalogos se crean si faltan y si el usuario existe no se toca.
 //
@@ -78,14 +79,6 @@ for (const catalog of CATALOGS) {
   );
   print(`${catalog.type_catalog} ${catalog.tag}: ${result.upsertedCount === 1 ? "creado" : "ya existia"}`);
 }
-
-// --- Indices ---
-
-// La corrida toma las tesis pendientes mas antiguas (FIFO) y el listado filtra por status
-db.agent_theses.createIndex({ tag_status: 1, created_date: 1 }, { name: "idx_agent_theses_status_created" });
-db.agent_runs.createIndex({ id_thesis: 1, started_at: -1 }, { name: "idx_agent_runs_thesis_started" });
-db.agent_runs.createIndex({ started_at: -1 }, { name: "idx_agent_runs_started" });
-print("Indices de agent_theses y agent_runs listos.");
 
 // --- Usuario claude ---
 

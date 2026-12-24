@@ -1,9 +1,8 @@
 // Prepara la base de datos para las notificaciones: catalogos TYPE_NOTIFICATION (oportunidad, sistema, revision,
 // corrida de agentes, backtest, condicion, portafolio, resumen, seguridad y frontend),
-// NOTIFICATION_STATUS (pendiente, enviada y fallida) e indices de notifications.
+// NOTIFICATION_STATUS (pendiente, enviada y fallida). Los indices estan en scripts/ensure_indexes.js (el deploy lo ejecuta).
 // Los ids son fijos para que el catalogo sea el mismo en todos los ambientes (mismos valores que common/constants.go).
-// Se puede ejecutar varias veces: los catalogos se crean si faltan y si existen no se tocan; createIndex no hace nada
-// si el indice ya existe con las mismas opciones.
+// Se puede ejecutar varias veces: los catalogos se crean si faltan y si existen no se tocan.
 //
 //   mongosh "mongodb://localhost:27017/ctrd" --file scripts/create_notification_catalogs.js
 
@@ -129,17 +128,4 @@ for (const catalog of CATALOGS) {
   );
 }
 
-// Un solo mensaje por evento: el insert de un evento repetido falla con llave duplicada
-db.notifications.createIndex({ dedup_key: 1 }, { name: "uniq_notifications_dedup_key", unique: true });
-
-// Cola de envio (pendientes y fallidas mas antiguas) e historial de cada usuario
-db.notifications.createIndex({ tag_status: 1, created_date: 1 }, { name: "idx_notifications_status_created" });
-db.notifications.createIndex({ id_user: 1, created_date: -1 }, { name: "idx_notifications_user_created" });
-
-// Notificaciones del frontend del usuario de la sesion (/list/my_notifications)
-db.notifications.createIndex(
-  { id_user: 1, tag_type_notification: 1, created_date: -1 },
-  { name: "idx_notifications_user_type_created" },
-);
-
-print("Catalogos e indices de notificaciones listos");
+print("Catalogos de notificaciones listos");

@@ -31,6 +31,7 @@ import (
 	"c_trd/models"
 
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -141,6 +142,41 @@ func InsertDocuments(t testing.TB, collection *mongo.Collection, documents ...an
 	if _, err := collection.InsertMany(MongoContext(t), documents); err != nil {
 		t.Fatalf("no se pudieron insertar los documentos en %s: %v", collection.Name(), err)
 	}
+}
+
+// FindByID lee el documento con ese _id y detiene la prueba si no existe
+func FindByID[T any](t testing.TB, collection *mongo.Collection, id primitive.ObjectID) T {
+	t.Helper()
+	var result T
+	if err := collection.FindOne(MongoContext(t), bson.M{"_id": id}).Decode(&result); err != nil {
+		t.Fatalf("no se encontro %s en %s: %v", id.Hex(), collection.Name(), err)
+	}
+	return result
+}
+
+// CountDocuments cuenta los documentos de la coleccion que cumplen el filtro
+func CountDocuments(t testing.TB, collection *mongo.Collection, filter bson.M) int64 {
+	t.Helper()
+	count, err := collection.CountDocuments(MongoContext(t), filter)
+	if err != nil {
+		t.Fatalf("no se pudo contar en %s: %v", collection.Name(), err)
+	}
+	return count
+}
+
+// CreateIndex crea el indice para la prueba y lo borra al terminar, asi no afecta a las demas pruebas del paquete.
+// Los indices de los ambientes los crea scripts/ensure_indexes.js en cada deploy, no el codigo
+func CreateIndex(t testing.TB, collection *mongo.Collection, index mongo.IndexModel) {
+	t.Helper()
+	name, err := collection.Indexes().CreateOne(MongoContext(t), index)
+	if err != nil {
+		t.Fatalf("no se pudo crear el indice en %s: %v", collection.Name(), err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+		defer cancel()
+		_, _ = collection.Indexes().DropOne(ctx, name)
+	})
 }
 
 // InsertCatalogs inserta los catalogos de common/constants.go con su type_catalog, con los mismos ids que los
