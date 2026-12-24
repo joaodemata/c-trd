@@ -137,7 +137,156 @@ func TestValidateChartTimeframe(t *testing.T) {
 		{"temporalidad en cero", barsWithSteps(start, day), 0, false, "BTCHRE012"},
 		{"velas mas cercanas que la temporalidad", barsWithSteps(start, time.Hour, time.Hour), fourHours, false, "BTCHRE013"},
 		{"hueco sin allowSessionGaps", barsWithSteps(start, fourHours, 3*fourHours, fourHours), fourHours, false, "BTCHRE014"},
-		{"la mayoria son huecos", barsWithSteps(start, 2*day, 2*day, day), day, true, "BTCHRE015"},
+		{"ninguna distancia es de la temporalidad (2D como 1D)", barsWithSteps(start, 2*day, 2*day, 2*day), day, true, "BTCHRE015"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := backtest.ValidateChartTimeframe(tt.bars, tt.timeframe, tt.allowGaps)
+			testutil.RequireTrackingCode(t, err, tt.want)
+		})
+	}
+}
+
+// barsAt velas en las fechas dadas
+func barsAt(times ...time.Time) []backtest.Bar {
+	bars := make([]backtest.Bar, len(times))
+	for i, at := range times {
+		bars[i] = backtest.Bar{Time: at, Open: 1, High: 1, Low: 1, Close: 1}
+	}
+	return bars
+}
+
+// stockFourHourBars velas de 4 horas de una accion de EEUU: 2 por dia habil (09:30 y 13:30 ET) durante weeks semanas
+func stockFourHourBars(monday time.Time, weeks int) []backtest.Bar {
+	times := []time.Time{}
+	for week := 0; week < weeks; week++ {
+		for weekday := 0; weekday < 5; weekday++ {
+			open := monday.AddDate(0, 0, week*7+weekday)
+			times = append(times, open, open.Add(4*time.Hour))
+		}
+	}
+	return barsAt(times...)
+}
+
+// stockDailyBars velas diarias de lunes a viernes durante weeks semanas
+func stockDailyBars(monday time.Time, weeks int) []backtest.Bar {
+	times := []time.Time{}
+	for week := 0; week < weeks; week++ {
+		for weekday := 0; weekday < 5; weekday++ {
+			times = append(times, monday.AddDate(0, 0, week*7+weekday))
+		}
+	}
+	return barsAt(times...)
+}
+
+// utcAt fecha a las 14:30 UTC (09:30 ET en invierno)
+func utcAt(year int, month time.Month, day int) time.Time {
+	return time.Date(year, month, day, 14, 30, 0, 0, time.UTC)
+}
+
+func TestValidateChartTimeframeSessions(t *testing.T) {
+	t.Parallel()
+
+	fourHours := 4 * time.Hour
+	day := 24 * time.Hour
+	week := 7 * day
+	month := 30 * day
+	monday := utcAt(2026, time.January, 5)
+
+	t.Run("accion en 4 horas: la mitad de los pasos son huecos de sesion", func(t *testing.T) {
+		t.Parallel()
+		bars := stockFourHourBars(monday, 4)
+		gaps, err := backtest.ValidateChartTimeframe(bars, fourHours, true)
+		testutil.RequireEmptyError(t, err)
+		// 4 semanas: 20 noches entre semana menos la ultima + 3 fines de semana = 19 huecos de 39 pasos
+		if len(gaps) != 19 {
+			t.Fatalf("huecos = %d, se esperaban 19", len(gaps))
+		}
+		for _, gap := range gaps {
+			hours := gap.To.Sub(gap.From)
+			wantMissing := 4
+			if hours == 68*time.Hour {
+				wantMissing = 16
+			}
+			if gap.MissingBars != wantMissing {
+				t.Errorf("hueco %s - %s: MissingBars = %d, se esperaba %d", gap.From, gap.To, gap.MissingBars, wantMissing)
+			}
+		}
+	})
+
+	t.Run("semanal con lunes feriado: pasos de 8 y 6 dias no son huecos", func(t *testing.T) {
+		t.Parallel()
+		// MLK 2000-01-17: la vela de esa semana es el martes 18
+		bars := barsAt(utcAt(2000, time.January, 3), utcAt(2000, time.January, 10), utcAt(2000, time.January, 18), utcAt(2000, time.January, 24), utcAt(2000, time.January, 31))
+		gaps, err := backtest.ValidateChartTimeframe(bars, week, true)
+		testutil.RequireEmptyError(t, err)
+		if len(gaps) != 0 {
+			t.Errorf("huecos = %+v, no se esperaban", gaps)
+		}
+	})
+
+	t.Run("semanal: una semana sin velas sigue siendo un hueco", func(t *testing.T) {
+		t.Parallel()
+		bars := barsAt(utcAt(2000, time.January, 3), utcAt(2000, time.January, 10), utcAt(2000, time.January, 24), utcAt(2000, time.January, 31), utcAt(2000, time.February, 7))
+		gaps, err := backtest.ValidateChartTimeframe(bars, week, true)
+		testutil.RequireEmptyError(t, err)
+		if len(gaps) != 1 || gaps[0].MissingBars != 1 {
+			t.Errorf("huecos = %+v, se esperaba uno de 1 vela", gaps)
+		}
+	})
+
+	t.Run("mensual con inicios corridos por feriados", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name string
+			bars []backtest.Bar
+		}{
+			// EEUU: dic 1 2015 -> ene 4 2016 (1 de enero viernes) son 34 dias, sep 4 2018 -> oct 1 son 27
+			{"EEUU", barsAt(utcAt(2015, time.December, 1), utcAt(2016, time.January, 4), utcAt(2016, time.February, 1))},
+			{"EEUU septiembre corto", barsAt(utcAt(2018, time.August, 1), utcAt(2018, time.September, 4), utcAt(2018, time.October, 1))},
+			// Shanghai cierra la semana dorada: sep 1 2023 -> oct 9 son 38 dias y oct 9 -> nov 1 son 23
+			{"semana dorada", barsAt(utcAt(2023, time.September, 1), utcAt(2023, time.October, 9), utcAt(2023, time.November, 1))},
+		}
+		for _, tt := range tests {
+			gaps, err := backtest.ValidateChartTimeframe(tt.bars, month, true)
+			testutil.RequireEmptyError(t, err)
+			if len(gaps) != 0 {
+				t.Errorf("%s: huecos = %+v, no se esperaban", tt.name, gaps)
+			}
+		}
+	})
+
+	t.Run("mensual: un mes sin velas sigue siendo un hueco", func(t *testing.T) {
+		t.Parallel()
+		bars := barsAt(utcAt(2024, time.January, 2), utcAt(2024, time.March, 1), utcAt(2024, time.April, 1), utcAt(2024, time.May, 1))
+		gaps, err := backtest.ValidateChartTimeframe(bars, month, true)
+		testutil.RequireEmptyError(t, err)
+		if len(gaps) != 1 || gaps[0].MissingBars != 1 {
+			t.Errorf("huecos = %+v, se esperaba uno de 1 vela", gaps)
+		}
+	})
+
+	tests := []struct {
+		name      string
+		bars      []backtest.Bar
+		timeframe time.Duration
+		allowGaps bool
+		want      string
+	}{
+		{"accion en 4 horas sin allowSessionGaps", stockFourHourBars(monday, 4), fourHours, false, "BTCHRE014"},
+		{"diaria como 4 horas", stockDailyBars(monday, 4), fourHours, true, "BTCHRE015"},
+		{"4 horas como 2 horas", stockFourHourBars(monday, 4), 2 * time.Hour, true, "BTCHRE015"},
+		{"semanal con lunes feriado sin allowSessionGaps", barsAt(utcAt(2000, time.January, 18), utcAt(2000, time.January, 24), utcAt(2000, time.January, 31)), week, false, "BTCHRE013"},
+		{"semanal con martes de inicio sin allowSessionGaps", barsAt(utcAt(2000, time.January, 10), utcAt(2000, time.January, 18), utcAt(2000, time.January, 24)), week, false, "BTCHRE014"},
+		{"diaria como semanal", stockDailyBars(monday, 4), week, true, "BTCHRE013"},
+		{"diaria como semanal sin allowSessionGaps", stockDailyBars(monday, 4), week, false, "BTCHRE013"},
+		{"semanal como mensual", barsAt(utcAt(2026, time.January, 5), utcAt(2026, time.January, 12), utcAt(2026, time.January, 19)), month, true, "BTCHRE013"},
+		{"mensual de 34 dias sin allowSessionGaps", barsAt(utcAt(2015, time.December, 1), utcAt(2016, time.January, 4), utcAt(2016, time.February, 1)), month, false, "BTCHRE014"},
+		{"mensual de 23 dias sin allowSessionGaps", barsAt(utcAt(2023, time.October, 9), utcAt(2023, time.November, 1), utcAt(2023, time.December, 1)), month, false, "BTCHRE013"},
+		{"diaria: el limite inferior no se relaja", barsWithSteps(monday, day, day-2*time.Hour, day), day, true, "BTCHRE013"},
+		{"intradia: el limite inferior no se relaja", barsWithSteps(monday, fourHours, 3*time.Hour, fourHours), fourHours, true, "BTCHRE013"},
 	}
 
 	for _, tt := range tests {
