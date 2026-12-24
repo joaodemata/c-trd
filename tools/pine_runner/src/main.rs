@@ -8,6 +8,9 @@
 //! Salida (exit 0): {"bars": <velas>, "alerts": [{"bar": <indice desde 0>, "message": "<texto>"}]}
 //! Error: el mensaje en stderr y exit 2 (argumentos), 3 (datos), 4 (compilacion) o 5 (ejecucion)
 
+mod calendar;
+
+use calendar::CalendarProvider;
 use pine_core::{AlertConditionOutput, DefaultPineOutput, Timeframe};
 use pine_lang::data::StaticProvider;
 use pine_lang::ScriptBuilder;
@@ -47,7 +50,7 @@ fn main() {
 
     let script = ScriptBuilder::<DefaultPineOutput>::with_code(&code)
         .with_timeframe(timeframe)
-        .with_request_provider(Box::new(provider))
+        .with_request_provider(Box::new(CalendarProvider::new(provider)))
         .compile()
         .unwrap_or_else(|e| fail(4, format!("el codigo Pine no compila: {e:?}")));
 

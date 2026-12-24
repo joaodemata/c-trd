@@ -255,6 +255,242 @@ func pineNaFor(before string) string {
 	return "[" + strings.Join(values, ", ") + "]"
 }
 
+// TranslatePineForBacktest copia del codigo Pine con las llamadas request.security escritas como las entiende el
+// interprete, sin cambiar su resultado (pine_runner arma las velas semanales y mensuales del simbolo del grafico):
+//   - Temporalidad "D", "W" o "M" sin numero pasa a "1D", "1W" o "1M" (el interprete solo entiende la forma con numero)
+//   - "[a, b] = request.security(s, tf, f(), ...)" en el nivel principal, con una expresion que no es una tupla
+//     literal, pasa a una llamada por elemento con una funcion auxiliar que toma ese elemento de la tupla: el
+//     interprete solo arma la tupla cuando la expresion es "[...]" y antes de la primera vela de la temporalidad pedida
+//     retorna un solo na que no se puede desarmar
+//
+// No cambia el pine_code guardado del trigger
+func TranslatePineForBacktest(code string) string {
+	out := []byte{}
+	helpers := 0
+	i := 0
+	for i < len(code) {
+		switch {
+		case strings.HasPrefix(code[i:], "//"):
+			end := strings.IndexByte(code[i:], '\n')
+			if end < 0 {
+				end = len(code) - i
+			}
+			out = append(out, code[i:i+end]...)
+			i += end
+		case code[i] == '"' || code[i] == '\'':
+			end := pineStringEnd(code, i)
+			out = append(out, code[i:end]...)
+			i = end
+		case strings.HasPrefix(code[i:], pineSecurityName) && (i == 0 || !isPineIdentChar(code[i-1])):
+			end := pineCallEnd(code, i+len(pineRequestPrefix))
+			args := pineSecurityArgs(code, i, end)
+			if args == nil {
+				out = append(out, code[i])
+				i++
+				continue
+			}
+
+			normalizePineTimeframe(args)
+			lineStart := bytes.LastIndexByte(out, '\n') + 1
+			names := pineTupleNames(string(out[lineStart:]))
+			if names != nil && pineSplittableExpression(args) && pineLineEndsAt(code, end) {
+				out = append(out[:lineStart], splitPineTupleSecurity(names, args, helpers)...)
+				helpers++
+			} else {
+				out = append(out, pineSecurityCallText(args)...)
+			}
+			i = end
+		default:
+			out = append(out, code[i])
+			i++
+		}
+	}
+	return string(out)
+}
+
+// Llamada que traduce TranslatePineForBacktest (con la misma forma que pineRequestPrefix para pineCallEnd)
+const pineSecurityName = "request.security"
+
+// Prefijo de las funciones auxiliares y variables que agrega TranslatePineForBacktest
+const pineTranslatePrefix = "__ctrd_"
+
+// pineArg argumento de una llamada: Name es el nombre si es "nombre = valor", Prefix el texto hasta el = inclusive y
+// Value el texto del valor, con sus espacios
+type pineArg struct {
+	Name   string
+	Prefix string
+	Value  string
+}
+
+// pineSecurityArgs argumentos de la llamada request.security que empieza en start y termina en end, o nil si no es
+// request.security (ej: request.security_lower_tf) o la llamada no cierra
+func pineSecurityArgs(code string, start int, end int) []pineArg {
+	if end < 0 {
+		return nil
+	}
+	nameEnd := start
+	for nameEnd < len(code) && isPineIdentChar(code[nameEnd]) {
+		nameEnd++
+	}
+	if code[start:nameEnd] != pineSecurityName {
+		return nil
+	}
+
+	open := strings.IndexByte(code[nameEnd:end], '(') + nameEnd
+	inner := code[open+1 : end-1]
+	args := []pineArg{}
+	depth := 0
+	from := 0
+	for j := 0; j < len(inner); j++ {
+		switch inner[j] {
+		case '"', '\'':
+			j = pineStringEnd(inner, j) - 1
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				args = append(args, newPineArg(inner[from:j]))
+				from = j + 1
+			}
+		}
+	}
+	return append(args, newPineArg(inner[from:]))
+}
+
+// newPineArg separa "nombre = valor" (sin confundirlo con ==, <=, >= o !=)
+func newPineArg(text string) pineArg {
+	trimmed := strings.TrimLeft(text, " \t\n")
+	nameEnd := 0
+	for nameEnd < len(trimmed) && isPineIdentChar(trimmed[nameEnd]) && trimmed[nameEnd] != '.' {
+		nameEnd++
+	}
+	rest := strings.TrimLeft(trimmed[nameEnd:], " \t")
+	if nameEnd == 0 || !strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "==") {
+		return pineArg{Value: text}
+	}
+	valueStart := len(text) - len(rest) + 1
+	return pineArg{Name: trimmed[:nameEnd], Prefix: text[:valueStart], Value: text[valueStart:]}
+}
+
+// pineSecurityArg indice del argumento de request.security por nombre o, si no tiene nombre, por posicion. -1 si no
+// esta
+func pineSecurityArg(args []pineArg, name string, position int) int {
+	for index, arg := range args {
+		if arg.Name == name {
+			return index
+		}
+	}
+	if position < len(args) && args[position].Name == "" {
+		return position
+	}
+	return -1
+}
+
+// normalizePineTimeframe cambia la temporalidad "D", "W" o "M" (texto literal) por "1D", "1W" o "1M"
+func normalizePineTimeframe(args []pineArg) {
+	index := pineSecurityArg(args, "timeframe", 1)
+	if index < 0 {
+		return
+	}
+	value := strings.TrimSpace(args[index].Value)
+	if len(value) != 3 || (value[0] != '"' && value[0] != '\'') || value[2] != value[0] || !strings.ContainsRune("DWM", rune(value[1])) {
+		return
+	}
+	args[index].Value = strings.Replace(args[index].Value, value, value[:1]+"1"+value[1:], 1)
+}
+
+// pineSecurityCallText texto de la llamada request.security con sus argumentos
+func pineSecurityCallText(args []pineArg) string {
+	texts := make([]string, len(args))
+	for index, arg := range args {
+		texts[index] = arg.Prefix + arg.Value
+	}
+	return pineSecurityName + "(" + strings.Join(texts, ",") + ")"
+}
+
+// pineTupleNames variables de una linea "[a, b] =" del nivel principal (sin indentacion) o nil si la linea no es eso
+func pineTupleNames(line string) []string {
+	trimmed := strings.TrimRight(line, " \t")
+	if !strings.HasPrefix(trimmed, "[") || !strings.HasSuffix(trimmed, "=") {
+		return nil
+	}
+	trimmed = strings.TrimRight(strings.TrimSuffix(trimmed, "="), " \t")
+	if !strings.HasSuffix(trimmed, "]") {
+		return nil
+	}
+
+	names := strings.Split(trimmed[1:len(trimmed)-1], ",")
+	for index, name := range names {
+		names[index] = strings.TrimSpace(name)
+		if !isPineIdentifier(names[index]) {
+			return nil
+		}
+	}
+	return names
+}
+
+// isPineIdentifier true si el texto es un nombre de variable (letras, numeros y _, sin empezar con numero)
+func isPineIdentifier(text string) bool {
+	if text == "" || (text[0] >= '0' && text[0] <= '9') {
+		return false
+	}
+	for j := 0; j < len(text); j++ {
+		if text[j] == '.' || !isPineIdentChar(text[j]) {
+			return false
+		}
+	}
+	return true
+}
+
+// pineSplittableExpression true si la expresion de request.security existe, esta en una sola linea y no es una tupla
+// literal (esa ya la entiende el interprete)
+func pineSplittableExpression(args []pineArg) bool {
+	index := pineSecurityArg(args, "expression", 2)
+	if index < 0 {
+		return false
+	}
+	expression := strings.TrimSpace(args[index].Value)
+	return expression != "" && !strings.HasPrefix(expression, "[") && !strings.Contains(expression, "\n")
+}
+
+// pineLineEndsAt true si despues de end solo hay espacios hasta el fin de la linea
+func pineLineEndsAt(code string, end int) bool {
+	rest := code[end:]
+	if newline := strings.IndexByte(rest, '\n'); newline >= 0 {
+		rest = rest[:newline]
+	}
+	return strings.TrimSpace(rest) == ""
+}
+
+// splitPineTupleSecurity una llamada request.security por variable de la tupla, cada una con una funcion auxiliar
+// que retorna su elemento de la expresion. Las variables "_" no se piden
+func splitPineTupleSecurity(names []string, args []pineArg, helper int) string {
+	index := pineSecurityArg(args, "expression", 2)
+	expression := strings.TrimSpace(args[index].Value)
+
+	temporaries := make([]string, len(names))
+	for position := range names {
+		temporaries[position] = fmt.Sprintf("%st%d", pineTranslatePrefix, position)
+	}
+	tuple := "[" + strings.Join(temporaries, ", ") + "]"
+
+	lines := []string{}
+	for position, name := range names {
+		if name == "_" {
+			continue
+		}
+		function := fmt.Sprintf("%sreq_%d_%d", pineTranslatePrefix, helper, position)
+		lines = append(lines, function+"() =>", "    "+tuple+" = "+expression, "    "+temporaries[position])
+
+		elementArgs := append([]pineArg{}, args...)
+		elementArgs[index].Value = " " + function + "()"
+		lines = append(lines, name+" = "+pineSecurityCallText(elementArgs))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // pineBarsCSV velas en el formato de pine_runner: time en milisegundos UNIX y volume siempre presente
 func pineBarsCSV(bars []Bar) []byte {
 	var buffer bytes.Buffer
