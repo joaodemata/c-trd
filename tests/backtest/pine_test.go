@@ -187,3 +187,80 @@ if bar_index == 8
 	_, err = backtest.RunPineScript(bin, "//@version=6\nindicator(\"x\")\nplot(", bars, 24*time.Hour)
 	testutil.RequireTrackingCode(t, err, "BTPINE005")
 }
+
+func TestCleanPineForBacktest(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{"una llamada", `x = request.security(syminfo.tickerid, "1W", close)`, `x = na`},
+		{"tupla", `[a, b, c] = request.security("FRED:M2SL", "1M", f())`, `[a, b, c] = [na, na, na]`},
+		{"tipada", `float cpi = request.economic("US", "CPI")`, `float cpi = na`},
+		{"dentro de una expresion", `up = request.security(s, "1W", close)[1] > nz(x)`, `up = na[1] > nz(x)`},
+		{"parentesis anidados y texto", `x = request.security(s, "1W", ta.sma(close, 5) + (open))`, `x = na`},
+		{"varias lineas", "x = request.security(s,\n     \"1W\", close)\ny = 1", "x = na\ny = 1"},
+		{"reasignacion", `x := request.security(s, "1W", close)`, `x := na`},
+		{"comparacion", `ok = 1 == request.security(s, "1W", close)`, `ok = 1 == na`},
+		{"en un comentario no cambia", `x = close // request.security(s, "1W", close)`, `x = close // request.security(s, "1W", close)`},
+		{"en un texto no cambia", `msg = "request.security(x)"`, `msg = "request.security(x)"`},
+		{"sin llamada no cambia", `x = myrequest.security(close)`, `x = myrequest.security(close)`},
+		{"parentesis sin cerrar no cambia", `x = request.security(s, "1W"`, `x = request.security(s, "1W"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := backtest.CleanPineForBacktest(tt.code); got != tt.want {
+				t.Errorf("CleanPineForBacktest(%q) = %q, se esperaba %q", tt.code, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCleanPineForBacktestRunner el pine_runner real falla con request.security de una funcion que retorna tupla y
+// corre la copia limpia. Se omite sin pine_runner
+func TestCleanPineForBacktestRunner(t *testing.T) {
+	t.Parallel()
+
+	bin := backtest.PineRunnerBin()
+	if _, err := exec.LookPath(bin); err != nil {
+		t.Skipf("pine_runner no disponible (%s): compila tools/pine_runner y define %s", bin, cmm.BacktestPineRunnerBinEnv)
+	}
+
+	code := `//@version=6
+indicator("CTRD test")
+f() =>
+    [close, ta.sma(close, 2)]
+[weekly, weeklySma] = request.security(syminfo.tickerid, "1W", f())
+if bar_index == 5 and na(weekly)
+    alert('{"idWebhook":"x","price":' + str.tostring(close) + ',"stopLoss":[{"price":1}],"takeProfit":[{"price":200}]}', alert.freq_once_per_bar_close)
+`
+	bars := pineBars(12)
+	_, err := backtest.RunPineScript(bin, code, bars, 24*time.Hour)
+	testutil.RequireTrackingCode(t, err, "BTPINE005")
+	if !backtest.PineCodeFailed(err) {
+		t.Errorf("PineCodeFailed(%v) = false, se esperaba true", err)
+	}
+
+	alerts, err := backtest.RunPineScript(bin, backtest.CleanPineForBacktest(code), bars, 24*time.Hour)
+	testutil.RequireEmptyError(t, err)
+	if len(alerts) != 1 || alerts[0].Bar != 5 {
+		t.Fatalf("alertas = %+v, se esperaba una en la vela 5", alerts)
+	}
+}
+
+// TestPineCodeFailedInfrastructure sin binario o sin error no es un fallo del codigo Pine: no se reintenta limpio
+func TestPineCodeFailedInfrastructure(t *testing.T) {
+	t.Parallel()
+
+	_, err := backtest.RunPineScript("no-existe-pine-runner", "//@version=6", pineBars(3), 24*time.Hour)
+	testutil.RequireTrackingCode(t, err, "BTPINE006")
+	if backtest.PineCodeFailed(err) {
+		t.Errorf("PineCodeFailed(BTPINE006) = true, se esperaba false")
+	}
+	if backtest.PineCodeFailed(cmm.NewEmptyErrorHandler()) {
+		t.Errorf("PineCodeFailed(vacio) = true, se esperaba false")
+	}
+}

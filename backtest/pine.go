@@ -126,6 +126,135 @@ func RunPineScript(bin string, code string, bars []Bar, timeframe time.Duration)
 	return output.Alerts, cmm.NewEmptyErrorHandler()
 }
 
+// PineCodeFailed true si el error de RunPineScript es del interprete con el codigo (pine_runner termino con error), no
+// de la carpeta temporal, el binario o su salida
+func PineCodeFailed(err *cmm.ErrorHandler) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr)
+}
+
+// CleanPineForBacktest copia del codigo Pine sin las llamadas request.*(...): cada una pasa a na, o a [na, ...] si es
+// el lado derecho de una asignacion de tupla. El backtester solo tiene las velas del dataset (otros simbolos ya dan na)
+// y el interprete no soporta todas las formas de request.security. No cambia el pine_code guardado del trigger
+func CleanPineForBacktest(code string) string {
+	var out strings.Builder
+	i := 0
+	for i < len(code) {
+		switch {
+		case strings.HasPrefix(code[i:], "//"):
+			end := strings.IndexByte(code[i:], '\n')
+			if end < 0 {
+				end = len(code) - i
+			}
+			out.WriteString(code[i : i+end])
+			i += end
+		case code[i] == '"' || code[i] == '\'':
+			end := pineStringEnd(code, i)
+			out.WriteString(code[i:end])
+			i = end
+		case strings.HasPrefix(code[i:], pineRequestPrefix) && (i == 0 || !isPineIdentChar(code[i-1])):
+			end := pineCallEnd(code, i+len(pineRequestPrefix))
+			if end < 0 {
+				out.WriteByte(code[i])
+				i++
+				continue
+			}
+			out.WriteString(pineNaFor(out.String()))
+			i = end
+		default:
+			out.WriteByte(code[i])
+			i++
+		}
+	}
+	return out.String()
+}
+
+// Prefijo de las funciones request.* de Pine que limpia CleanPineForBacktest
+const pineRequestPrefix = "request."
+
+func isPineIdentChar(c byte) bool {
+	return c == '_' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// pineStringEnd indice despues de la comilla que cierra el texto que empieza en start (o el final del codigo)
+func pineStringEnd(code string, start int) int {
+	quote := code[start]
+	for i := start + 1; i < len(code); i++ {
+		if code[i] == '\\' {
+			i++
+			continue
+		}
+		if code[i] == quote || code[i] == '\n' {
+			return i + 1
+		}
+	}
+	return len(code)
+}
+
+// pineCallEnd indice despues del parentesis que cierra la llamada cuyo nombre empieza en start, o -1 si no es una
+// llamada (ej: request.security sin parentesis) o los parentesis no cierran
+func pineCallEnd(code string, start int) int {
+	i := start
+	for i < len(code) && isPineIdentChar(code[i]) {
+		i++
+	}
+	for i < len(code) && (code[i] == ' ' || code[i] == '\t') {
+		i++
+	}
+	if i == start || i >= len(code) || code[i] != '(' {
+		return -1
+	}
+
+	depth := 0
+	for i < len(code) {
+		switch code[i] {
+		case '"', '\'':
+			i = pineStringEnd(code, i)
+			continue
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+		i++
+	}
+	return -1
+}
+
+// pineNaFor reemplazo de una llamada request.* segun lo escrito antes: [na, na] si es el lado derecho de "[a, b] =",
+// si no na
+func pineNaFor(before string) string {
+	trimmed := strings.TrimRight(before, " \t")
+	if !strings.HasSuffix(trimmed, "=") || strings.HasSuffix(trimmed, "==") {
+		return "na"
+	}
+	trimmed = strings.TrimRight(strings.TrimSuffix(trimmed, "="), " \t")
+	if strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "!") || strings.HasSuffix(trimmed, "<") || strings.HasSuffix(trimmed, ">") {
+		return "na"
+	}
+	if !strings.HasSuffix(trimmed, "]") {
+		return "na"
+	}
+
+	open := strings.LastIndexByte(trimmed, '[')
+	if open < 0 {
+		return "na"
+	}
+	names := trimmed[open+1 : len(trimmed)-1]
+	if strings.ContainsAny(names, "\n()") {
+		return "na"
+	}
+
+	values := make([]string, strings.Count(names, ",")+1)
+	for i := range values {
+		values[i] = "na"
+	}
+	return "[" + strings.Join(values, ", ") + "]"
+}
+
 // pineBarsCSV velas en el formato de pine_runner: time en milisegundos UNIX y volume siempre presente
 func pineBarsCSV(bars []Bar) []byte {
 	var buffer bytes.Buffer

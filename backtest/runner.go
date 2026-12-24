@@ -95,7 +95,13 @@ func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFi
 	}
 
 	// 3. Señales: las alertas del pine_code sobre las velas
+	// Si el interprete falla, se reintenta con una copia sin las llamadas request.* (CleanPineForBacktest)
 	alerts, err := RunPineScript(PineRunnerBin(), pineCode, bars, timeframe)
+	cleanedCode := CleanPineForBacktest(pineCode)
+	if PineCodeFailed(err) && cleanedCode != pineCode {
+		log.Printf("[BACKTEST] Corrida %s: se reintenta el pine_code sin las llamadas request.*", run.ID.Hex())
+		alerts, err = RunPineScript(PineRunnerBin(), cleanedCode, bars, timeframe)
+	}
 	if !err.IsEmtpy() {
 		return failedFinish(run.ID, err)
 	}
