@@ -1,5 +1,5 @@
-// Crea los indices de users y sessions y el super usuario (solo puede existir uno).
-// Se puede ejecutar varias veces: los indices ya creados se mantienen y si el super usuario existe no se crea otro.
+// Crea el super usuario (solo puede existir uno). Los indices estan en scripts/ensure_indexes.js (el deploy lo ejecuta).
+// Se puede ejecutar varias veces: si el super usuario existe no se crea otro.
 //
 // La contraseña se lee de variables de entorno para que no quede en el historial del shell ni en el archivo.
 //
@@ -38,34 +38,6 @@ function hashPassword(password) {
   const b64 = (buffer) => buffer.toString("base64").replace(/=+$/, "");
   return `pbkdf2_sha256$${PASSWORD_HASH_ITERATIONS}$${b64(salt)}$${b64(key)}`;
 }
-
-// --- Indices ---
-
-// username y email unicos entre los usuarios no borrados (email solo cuando existe, puede ser null)
-db.users.createIndex(
-  { username: 1 },
-  { name: "uniq_users_username", unique: true, partialFilterExpression: { logical_delete: false } }
-);
-db.users.createIndex(
-  { email: 1 },
-  { name: "uniq_users_email", unique: true, partialFilterExpression: { email: { $type: "string" }, logical_delete: false } }
-);
-// Solo un super usuario no borrado
-db.users.createIndex(
-  { id_type_privilege: 1 },
-  {
-    name: "uniq_users_super_user",
-    unique: true,
-    partialFilterExpression: { id_type_privilege: SUPER_USER_PRIVILEGE_ID, logical_delete: false },
-  }
-);
-
-// Las sesiones se buscan por el hash del token, el TTL borra las vencidas y el logout general borra por usuario
-db.sessions.createIndex({ token_hash: 1 }, { name: "uniq_sessions_token_hash", unique: true });
-db.sessions.createIndex({ expires_at: 1 }, { name: "ttl_sessions_expires_at", expireAfterSeconds: 0 });
-db.sessions.createIndex({ id_user: 1 }, { name: "idx_sessions_id_user" });
-
-print("Indices de users y sessions listos.");
 
 // --- Super usuario ---
 

@@ -1,8 +1,7 @@
-// Prepara la base de datos para el backtesting: catalogo BACKTEST_RUN_STATUS (en cola, en ejecucion, exitosa y fallida)
-// e indices de backtest_datasets, backtest_runs y condition_evaluations.
+// Prepara la base de datos para el backtesting: catalogo BACKTEST_RUN_STATUS (en cola, en ejecucion, exitosa y fallida).
+// Los indices estan en scripts/ensure_indexes.js (el deploy lo ejecuta).
 // Los ids son fijos para que el catalogo sea el mismo en todos los ambientes (mismos valores que common/constants.go).
-// Se puede ejecutar varias veces: los catalogos se crean si faltan y si existen no se tocan; createIndex no hace nada
-// si el indice ya existe con las mismas opciones.
+// Se puede ejecutar varias veces: los catalogos se crean si faltan y si existen no se tocan.
 //
 //   mongosh "mongodb://localhost:27017/ctrd" --file scripts/create_backtest_catalogs.js
 
@@ -65,23 +64,4 @@ for (const catalog of CATALOGS) {
   );
 }
 
-// Un dataset vivo por asset y temporalidad: el upsert de la subida lo busca por estos campos
-db.backtest_datasets.createIndex(
-  { id_asset: 1, id_candlestick_timeframe: 1 },
-  { name: "uniq_backtest_datasets_asset_timeframe", unique: true, partialFilterExpression: { logical_delete: false } },
-);
-db.backtest_datasets.createIndex({ last_updated_at: -1 }, { name: "idx_backtest_datasets_updated" });
-
-// Cola del backtester (la corrida en cola mas antigua) y listados
-db.backtest_runs.createIndex({ tag_status: 1, created_date: 1 }, { name: "idx_backtest_runs_status_created" });
-db.backtest_runs.createIndex({ id_trigger: 1, created_date: -1 }, { name: "idx_backtest_runs_trigger_created" });
-db.backtest_runs.createIndex({ id_dataset: 1, created_date: -1 }, { name: "idx_backtest_runs_dataset_created" });
-db.backtest_runs.createIndex({ created_date: -1 }, { name: "idx_backtest_runs_created" });
-
-// Historia de cada condicion para reconstruir su estado en el pasado
-db.condition_evaluations.createIndex(
-  { id_condition: 1, executed_at: 1 },
-  { name: "idx_condition_evaluations_condition_executed" },
-);
-
-print("Catalogos e indices de backtesting listos");
+print("Catalogos de backtesting listos");

@@ -18,6 +18,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 func pointValues(points []providers.GoogleTrendsFilePoint) []float64 {
@@ -1012,6 +1013,826 @@ func TestDeletePortfolioService_Mongo(t *testing.T) {
 
 		if got := countDeleted(t, models.PortfolioModel, bson.M{}) + countDeleted(t, models.PortfolioTransactionsModel, bson.M{}); got != 0 {
 			t.Errorf("documentos borrados = %d, se esperaban 0", got)
+		}
+	})
+}
+
+// opportunityCondition condicion embebida en una oportunidad con el status enviado
+func opportunityCondition(idCondition primitive.ObjectID, status cmm.CatalogStatus) models.Condition {
+	return models.Condition{IDCondition: idCondition, IDStatus: status.ID, TagStatus: status.Tag, Status: status.Name}
+}
+
+// requireOpportunityStatus detiene la prueba si la oportunidad no tiene el status esperado
+func requireOpportunityStatus(t *testing.T, id primitive.ObjectID, want cmm.CatalogStatus) models.OpportunitiesModelType {
+	t.Helper()
+	got := testutil.FindByID[models.OpportunitiesModelType](t, models.OpportunitiesModel, id)
+	if got.TagStatus != want.Tag || got.IDStatus != want.ID || got.Status != want.Name {
+		t.Fatalf("status = %s (%s), se esperaba %s (%s)", got.TagStatus, got.IDStatus.Hex(), want.Tag, want.ID.Hex())
+	}
+	return got
+}
+
+func TestUpdateOpportunitiesConditionsStatusService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+
+	idChanged := primitive.NewObjectID()
+	idOther := primitive.NewObjectID()
+	now := time.Now().UTC()
+	conditions := func() []models.Condition {
+		return []models.Condition{
+			opportunityCondition(idOther, cmm.GenericStatusInactive),
+			opportunityCondition(idChanged, cmm.GenericStatusInactive),
+		}
+	}
+
+	ongoing := mongoOpportunity(cmm.OpportunityStatusOngoing, now.Add(time.Hour), false)
+	ongoing.Conditions = conditions()
+	active := mongoOpportunity(cmm.OpportunityStatusActive, now.Add(time.Hour), false)
+	active.Conditions = conditions()
+	deleted := mongoOpportunity(cmm.OpportunityStatusOngoing, now.Add(time.Hour), true)
+	deleted.Conditions = conditions()
+	testutil.InsertDocuments(t, models.OpportunitiesModel, ongoing, active, deleted)
+
+	changes := []services.ConditionStatusChange{{IDCondition: idChanged, NewStatus: cmm.GenericStatusActive}}
+	err := services.UpdateOpportunitiesConditionsStatusService(testutil.MongoContext(t), changes)
+	testutil.RequireEmptyError(t, err)
+
+	tests := []struct {
+		name          string
+		id            primitive.ObjectID
+		wantChangedTo string
+	}{
+		{"en curso cambia solo esa condicion", ongoing.ID, cmm.GenericStatusActive.Tag},
+		{"activa no se toca", active.ID, cmm.GenericStatusInactive.Tag},
+		{"borrada no se toca", deleted.ID, cmm.GenericStatusInactive.Tag},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := testutil.FindByID[models.OpportunitiesModelType](t, models.OpportunitiesModel, tt.id)
+			if got.Conditions[1].TagStatus != tt.wantChangedTo {
+				t.Errorf("condicion cambiada = %s, se esperaba %s", got.Conditions[1].TagStatus, tt.wantChangedTo)
+			}
+			if got.Conditions[0].TagStatus != cmm.GenericStatusInactive.Tag {
+				t.Errorf("la otra condicion = %s, no debia cambiar", got.Conditions[0].TagStatus)
+			}
+		})
+	}
+}
+
+func TestActivateOpportunitiesService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	price := 101.5
+	newOpportunity := func(status cmm.CatalogStatus, expiration time.Time, conditionStatuses ...cmm.CatalogStatus) models.OpportunitiesModelType {
+		opportunity := mongoOpportunity(status, expiration, false)
+		opportunity.Conditions = []models.Condition{}
+		for _, conditionStatus := range conditionStatuses {
+			opportunity.Conditions = append(opportunity.Conditions, opportunityCondition(primitive.NewObjectID(), conditionStatus))
+		}
+		return opportunity
+	}
+
+	completed := newOpportunity(cmm.OpportunityStatusOngoing, now.Add(time.Hour), cmm.GenericStatusActive, cmm.GenericStatusActive)
+	oneInactive := newOpportunity(cmm.OpportunityStatusOngoing, now.Add(time.Hour), cmm.GenericStatusActive, cmm.GenericStatusInactive)
+	withoutConditions := newOpportunity(cmm.OpportunityStatusOngoing, now.Add(time.Hour))
+	expired := newOpportunity(cmm.OpportunityStatusOngoing, now, cmm.GenericStatusActive)
+	canceled := newOpportunity(cmm.OpportunityStatusCanceled, now.Add(time.Hour), cmm.GenericStatusActive)
+	testutil.InsertDocuments(t, models.OpportunitiesModel, completed, oneInactive, withoutConditions, expired, canceled)
+
+	activations := []services.OpportunityActivation{}
+	for _, id := range []primitive.ObjectID{completed.ID, oneInactive.ID, withoutConditions.ID, expired.ID, canceled.ID} {
+		activations = append(activations, services.OpportunityActivation{IDOpportunity: id, PriceActiveOpportunity: &price})
+	}
+
+	modified, err := services.ActivateOpportunitiesService(activations, now)
+	testutil.RequireEmptyError(t, err)
+	if modified != 1 {
+		t.Errorf("activadas = %d, se esperaba 1", modified)
+	}
+
+	got := requireOpportunityStatus(t, completed.ID, cmm.OpportunityStatusActive)
+	if got.PriceActiveOportunity == nil || *got.PriceActiveOportunity != price {
+		t.Errorf("price_active_opportunity = %v, se esperaba %v", got.PriceActiveOportunity, price)
+	}
+
+	tests := []struct {
+		name string
+		id   primitive.ObjectID
+		want cmm.CatalogStatus
+	}{
+		{"una condicion inactiva", oneInactive.ID, cmm.OpportunityStatusOngoing},
+		{"sin condiciones", withoutConditions.ID, cmm.OpportunityStatusOngoing},
+		{"expirada", expired.ID, cmm.OpportunityStatusOngoing},
+		{"cancelada", canceled.ID, cmm.OpportunityStatusCanceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireOpportunityStatus(t, tt.id, tt.want)
+		})
+	}
+}
+
+func TestFinishOpportunitiesService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	price := 120.0
+	activeExpired := mongoOpportunity(cmm.OpportunityStatusActive, now.Add(-time.Hour), false)
+	activeFuture := mongoOpportunity(cmm.OpportunityStatusActive, now.Add(time.Hour), false)
+	ongoingExpired := mongoOpportunity(cmm.OpportunityStatusOngoing, now.Add(-time.Hour), false)
+	testutil.InsertDocuments(t, models.OpportunitiesModel, activeExpired, activeFuture, ongoingExpired)
+
+	finishes := []services.OpportunityFinish{
+		{IDOpportunity: activeExpired.ID, PriceAchieved: &price},
+		{IDOpportunity: activeFuture.ID, PriceAchieved: &price},
+		{IDOpportunity: ongoingExpired.ID, PriceAchieved: &price},
+	}
+	modified, err := services.FinishOpportunitiesService(finishes, now)
+	testutil.RequireEmptyError(t, err)
+	if modified != 1 {
+		t.Errorf("finalizadas = %d, se esperaba 1", modified)
+	}
+
+	got := requireOpportunityStatus(t, activeExpired.ID, cmm.OpportunityStatusFinished)
+	if got.PriceAchieved == nil || *got.PriceAchieved != price {
+		t.Errorf("price_achieved = %v, se esperaba %v", got.PriceAchieved, price)
+	}
+	requireOpportunityStatus(t, activeFuture.ID, cmm.OpportunityStatusActive)
+	requireOpportunityStatus(t, ongoingExpired.ID, cmm.OpportunityStatusOngoing)
+}
+
+func TestCancelOpportunityService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	reason := models.CatalogsModelType{ID: cmm.CancelReasonDeleted.ID, Tag: cmm.CancelReasonDeleted.Tag, Name: cmm.CancelReasonDeleted.Name}
+
+	tests := []struct {
+		name     string
+		status   cmm.CatalogStatus
+		deleted  bool
+		wantCode string
+	}{
+		{"en curso", cmm.OpportunityStatusOngoing, false, ""},
+		{"activa", cmm.OpportunityStatusActive, false, ""},
+		{"finalizada", cmm.OpportunityStatusFinished, false, "SOPRE049"},
+		{"borrada", cmm.OpportunityStatusOngoing, true, "SOPRE049"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.RequireMongo(t)
+			opportunity := mongoOpportunity(tt.status, now.Add(time.Hour), tt.deleted)
+			testutil.InsertDocuments(t, models.OpportunitiesModel, opportunity)
+
+			err := services.CancelOpportunityService(opportunity.ID, reason, 99.5, now)
+			if tt.wantCode != "" {
+				testutil.RequireTrackingCode(t, err, tt.wantCode)
+				requireOpportunityStatus(t, opportunity.ID, tt.status)
+				return
+			}
+
+			testutil.RequireEmptyError(t, err)
+			got := requireOpportunityStatus(t, opportunity.ID, cmm.OpportunityStatusCanceled)
+			if got.IDCancel == nil || *got.IDCancel != reason.ID || got.PriceAchieved == nil || *got.PriceAchieved != 99.5 {
+				t.Errorf("id_cancel = %v y price_achieved = %v, se esperaban %s y 99.5", got.IDCancel, got.PriceAchieved, reason.ID.Hex())
+			}
+		})
+	}
+}
+
+// mongoTrigger trigger como documento (las condiciones del trigger son un tipo no exportado del modelo)
+func mongoTrigger(id primitive.ObjectID, tag string, status cmm.CatalogStatus, root *primitive.ObjectID, deleted bool, idConditions ...primitive.ObjectID) bson.M {
+	conditions := bson.A{}
+	for _, idCondition := range idConditions {
+		conditions = append(conditions, bson.M{"id_condition": idCondition})
+	}
+	return bson.M{
+		"_id":               id,
+		"tag":               tag,
+		"id_status":         status.ID,
+		"tag_status":        status.Tag,
+		"status":            status.Name,
+		"conditions":        conditions,
+		"id_reference_root": root,
+		"logical_delete":    deleted,
+	}
+}
+
+// requireTriggerStatus detiene la prueba si el trigger no tiene el status y el borrado logico esperados
+func requireTriggerStatus(t *testing.T, id primitive.ObjectID, want cmm.CatalogStatus, wantDeleted bool) {
+	t.Helper()
+	got := testutil.FindByID[models.TriggersModelType](t, models.TriggersModel, id)
+	if got.TagStatus != want.Tag || got.LogicalDelete != wantDeleted {
+		t.Fatalf("trigger status = %s y logical_delete = %v, se esperaban %s y %v", got.TagStatus, got.LogicalDelete, want.Tag, wantDeleted)
+	}
+}
+
+func TestReplaceTriggerService_Mongo(t *testing.T) {
+	// Indice unico de tag entre los triggers vigentes, el que hace fallar el insert con SOPRE045
+	uniqueTag := mongo.IndexModel{
+		Keys:    bson.D{{Key: "tag", Value: 1}},
+		Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"logical_delete": false}),
+	}
+	newVersion := func(previous primitive.ObjectID, tag string) models.TriggersModelType {
+		return models.TriggersModelType{
+			ID:              primitive.NewObjectID(),
+			Tag:             tag,
+			TagStatus:       cmm.GenericStatusActive.Tag,
+			IdReference:     &previous,
+			IdReferenceRoot: &previous,
+		}
+	}
+
+	t.Run("borra el anterior e inserta el nuevo", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		testutil.CreateIndex(t, models.TriggersModel, uniqueTag)
+		idPrevious := primitive.NewObjectID()
+		testutil.InsertDocuments(t, models.TriggersModel, mongoTrigger(idPrevious, "BTC-LONG", cmm.GenericStatusActive, nil, false))
+
+		trigger := newVersion(idPrevious, "BTC-LONG")
+		id, err := services.ReplaceTriggerService(idPrevious, trigger)
+		testutil.RequireEmptyError(t, err)
+		if id != trigger.ID.Hex() {
+			t.Errorf("id = %s, se esperaba %s", id, trigger.ID.Hex())
+		}
+
+		requireTriggerStatus(t, idPrevious, cmm.GenericStatusInactive, true)
+		requireTriggerStatus(t, trigger.ID, cmm.GenericStatusActive, false)
+	})
+
+	t.Run("anterior ya reemplazado no inserta", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idPrevious := primitive.NewObjectID()
+		testutil.InsertDocuments(t, models.TriggersModel, mongoTrigger(idPrevious, "BTC-LONG", cmm.GenericStatusInactive, nil, true))
+
+		trigger := newVersion(idPrevious, "BTC-LONG")
+		_, err := services.ReplaceTriggerService(idPrevious, trigger)
+		testutil.RequireTrackingCode(t, err, "SOPRE044")
+		if got := testutil.CountDocuments(t, models.TriggersModel, bson.M{"_id": trigger.ID}); got != 0 {
+			t.Errorf("triggers nuevos = %d, se esperaba 0", got)
+		}
+	})
+
+	t.Run("tag duplicado hace rollback del borrado", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		testutil.CreateIndex(t, models.TriggersModel, uniqueTag)
+		idPrevious := primitive.NewObjectID()
+		testutil.InsertDocuments(t, models.TriggersModel,
+			mongoTrigger(idPrevious, "BTC-LONG", cmm.GenericStatusActive, nil, false),
+			mongoTrigger(primitive.NewObjectID(), "ETH-LONG", cmm.GenericStatusActive, nil, false),
+		)
+
+		_, err := services.ReplaceTriggerService(idPrevious, newVersion(idPrevious, "ETH-LONG"))
+		testutil.RequireTrackingCode(t, err, "SOPRE045")
+		requireTriggerStatus(t, idPrevious, cmm.GenericStatusActive, false)
+	})
+}
+
+// mongoCondition condicion con el status enviado
+func mongoCondition(status cmm.CatalogStatus) models.ConditionsModelType {
+	return models.ConditionsModelType{
+		ID:        primitive.NewObjectID(),
+		IDStatus:  status.ID,
+		TagStatus: status.Tag,
+		Status:    status.Name,
+	}
+}
+
+// requireConditionStatus detiene la prueba si la condicion no tiene el status esperado
+func requireConditionStatus(t *testing.T, id primitive.ObjectID, want cmm.CatalogStatus) models.ConditionsModelType {
+	t.Helper()
+	got := testutil.FindByID[models.ConditionsModelType](t, models.ConditionsModel, id)
+	if got.TagStatus != want.Tag || got.IDStatus != want.ID {
+		t.Fatalf("condicion status = %s, se esperaba %s", got.TagStatus, want.Tag)
+	}
+	return got
+}
+
+// requireRunReviews detiene la prueba si la corrida no tiene exactamente las revisiones de esas entidades
+func requireRunReviews(t *testing.T, idRun primitive.ObjectID, wantEntities ...primitive.ObjectID) {
+	t.Helper()
+	run := testutil.FindByID[models.AgentRunsModelType](t, models.AgentRunsModel, idRun)
+	if len(run.Reviews) != len(wantEntities) {
+		t.Fatalf("revisiones = %d, se esperaban %d", len(run.Reviews), len(wantEntities))
+	}
+	for i, want := range wantEntities {
+		if run.Reviews[i].IDEntity != want {
+			t.Errorf("revision %d es de %s, se esperaba %s", i, run.Reviews[i].IDEntity.Hex(), want.Hex())
+		}
+	}
+}
+
+func TestReviewConditionService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name       string
+		status     cmm.CatalogStatus
+		approve    bool
+		wantStatus cmm.CatalogStatus
+		wantCode   string
+	}{
+		{"aprobada queda inactiva", cmm.GenericStatusPendingForApprove, true, cmm.GenericStatusInactive, ""},
+		{"rechazada queda no aprobada", cmm.GenericStatusPendingForApprove, false, cmm.GenericStatusNotApproved, ""},
+		{"ya revisada", cmm.GenericStatusInactive, true, cmm.GenericStatusInactive, "SOPRE067"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.RequireMongo(t)
+			condition := mongoCondition(tt.status)
+			run := models.AgentRunsModelType{ID: primitive.NewObjectID(), IDConditions: []primitive.ObjectID{condition.ID}, Reviews: []models.AgentRunReview{}}
+			testutil.InsertDocuments(t, models.ConditionsModel, condition)
+			testutil.InsertDocuments(t, models.AgentRunsModel, run)
+
+			review := models.AgentRunReview{Entity: "CONDITION", IDEntity: condition.ID, Decision: "REJECT", Comment: "motivo", ReviewedAt: now}
+			err := services.ReviewConditionService(condition.ID, tt.approve, review, now)
+			if tt.wantCode != "" {
+				testutil.RequireTrackingCode(t, err, tt.wantCode)
+				requireConditionStatus(t, condition.ID, tt.wantStatus)
+				requireRunReviews(t, run.ID)
+				return
+			}
+
+			testutil.RequireEmptyError(t, err)
+			got := requireConditionStatus(t, condition.ID, tt.wantStatus)
+			if got.NextExecutionAt == nil || !got.NextExecutionAt.Equal(now) {
+				t.Errorf("next_execution_at = %v, se esperaba %v", got.NextExecutionAt, now)
+			}
+			requireRunReviews(t, run.ID, condition.ID)
+		})
+	}
+}
+
+func TestReviewTriggerService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name                 string
+		status               cmm.CatalogStatus
+		approve              bool
+		wantTrigger          cmm.CatalogStatus
+		wantPendingCondition cmm.CatalogStatus
+		wantCode             string
+	}{
+		{"aprobado aprueba sus condiciones pendientes", cmm.GenericStatusPendingForApprove, true, cmm.GenericStatusActive, cmm.GenericStatusInactive, ""},
+		{"rechazado no toca sus condiciones", cmm.GenericStatusPendingForApprove, false, cmm.GenericStatusNotApproved, cmm.GenericStatusPendingForApprove, ""},
+		{"ya revisado", cmm.GenericStatusActive, true, cmm.GenericStatusActive, cmm.GenericStatusPendingForApprove, "SOPRE070"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.RequireMongo(t)
+			pending := mongoCondition(cmm.GenericStatusPendingForApprove)
+			rejected := mongoCondition(cmm.GenericStatusNotApproved)
+			testutil.InsertDocuments(t, models.ConditionsModel, pending, rejected)
+			idTrigger := primitive.NewObjectID()
+			testutil.InsertDocuments(t, models.TriggersModel, mongoTrigger(idTrigger, "BTC-LONG", tt.status, nil, false, pending.ID, rejected.ID))
+			run := models.AgentRunsModelType{ID: primitive.NewObjectID(), IDTrigger: &idTrigger, Reviews: []models.AgentRunReview{}}
+			testutil.InsertDocuments(t, models.AgentRunsModel, run)
+
+			review := models.AgentRunReview{Entity: "TRIGGER", IDEntity: idTrigger, Decision: "APPROVE", ReviewedAt: now}
+			err := services.ReviewTriggerService(idTrigger, tt.approve, []primitive.ObjectID{pending.ID, rejected.ID}, review, now)
+			if tt.wantCode != "" {
+				testutil.RequireTrackingCode(t, err, tt.wantCode)
+				requireRunReviews(t, run.ID)
+			} else {
+				testutil.RequireEmptyError(t, err)
+				requireRunReviews(t, run.ID, idTrigger)
+			}
+
+			requireTriggerStatus(t, idTrigger, tt.wantTrigger, false)
+			requireConditionStatus(t, pending.ID, tt.wantPendingCondition)
+			// Una condicion rechazada nunca se aprueba con el trigger
+			requireConditionStatus(t, rejected.ID, cmm.GenericStatusNotApproved)
+		})
+	}
+}
+
+func TestReviewAgentProposalService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name       string
+		status     cmm.CatalogStatus
+		approve    bool
+		wantStatus cmm.CatalogStatus
+		wantCode   string
+	}{
+		{"aprobada", cmm.AgentProposalStatusPending, true, cmm.AgentProposalStatusApproved, ""},
+		{"rechazada", cmm.AgentProposalStatusPending, false, cmm.AgentProposalStatusRejected, ""},
+		{"ya revisada", cmm.AgentProposalStatusApproved, false, cmm.AgentProposalStatusApproved, "SOPRE147"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.RequireMongo(t)
+			proposal := models.AgentProposalsModelType{ID: primitive.NewObjectID(), IDStatus: tt.status.ID, TagStatus: tt.status.Tag}
+			testutil.InsertDocuments(t, models.AgentProposalsModel, proposal)
+
+			err := services.ReviewAgentProposalService(proposal.ID, tt.approve, "comentario", now)
+			got := testutil.FindByID[models.AgentProposalsModelType](t, models.AgentProposalsModel, proposal.ID)
+			if got.TagStatus != tt.wantStatus.Tag {
+				t.Errorf("status = %s, se esperaba %s", got.TagStatus, tt.wantStatus.Tag)
+			}
+			if tt.wantCode != "" {
+				testutil.RequireTrackingCode(t, err, tt.wantCode)
+				return
+			}
+
+			testutil.RequireEmptyError(t, err)
+			if got.ReviewComment == nil || *got.ReviewComment != "comentario" || got.ReviewedAt == nil || !got.ReviewedAt.Equal(now) {
+				t.Errorf("review_comment = %v y reviewed_at = %v, se esperaban \"comentario\" y %v", got.ReviewComment, got.ReviewedAt, now)
+			}
+		})
+	}
+}
+
+func TestClaimAgentThesesService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 20, 0, 0, 0, time.UTC)
+	thesis := func(status cmm.CatalogStatus, createdDate time.Time, claimedAt *time.Time, deleted bool) models.AgentThesesModelType {
+		return models.AgentThesesModelType{
+			ID:            primitive.NewObjectID(),
+			IDStatus:      status.ID,
+			TagStatus:     status.Tag,
+			ClaimedAt:     claimedAt,
+			CreatedDate:   createdDate,
+			LogicalDelete: deleted,
+		}
+	}
+
+	t.Run("toma las mas antiguas hasta el maximo por corrida", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		total := cmm.AgentThesesPerRun + 2
+		theses := make([]models.AgentThesesModelType, total)
+		documents := make([]any, 0, total)
+		for i := range total {
+			theses[i] = thesis(cmm.AgentThesisStatusPending, now.AddDate(0, 0, -total+i), nil, false)
+		}
+		// Se insertan en desorden: el orden lo da created_date
+		for i := total - 1; i >= 0; i-- {
+			documents = append(documents, theses[i])
+		}
+		testutil.InsertDocuments(t, models.AgentThesesModel, documents...)
+
+		claimed, err := services.ClaimAgentThesesService(now)
+		testutil.RequireEmptyError(t, err)
+		if len(claimed) != cmm.AgentThesesPerRun {
+			t.Fatalf("tomadas = %d, se esperaban %d", len(claimed), cmm.AgentThesesPerRun)
+		}
+		for i, got := range claimed {
+			if got.ID != theses[i].ID {
+				t.Errorf("tesis %d = %s, se esperaba %s (FIFO por created_date)", i, got.ID.Hex(), theses[i].ID.Hex())
+			}
+			if got.TagStatus != cmm.AgentThesisStatusProcessing.Tag || got.ClaimedAt == nil || !got.ClaimedAt.Equal(now) {
+				t.Errorf("tesis %d status = %s y claimed_at = %v, se esperaban %s y %v", i, got.TagStatus, got.ClaimedAt, cmm.AgentThesisStatusProcessing.Tag, now)
+			}
+		}
+		pending := testutil.CountDocuments(t, models.AgentThesesModel, bson.M{"tag_status": cmm.AgentThesisStatusPending.Tag})
+		if pending != 2 {
+			t.Errorf("pendientes = %d, se esperaban 2", pending)
+		}
+	})
+
+	t.Run("retoma solo las procesando vencidas", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		staleClaim := now.Add(-cmm.AgentThesisClaimTimeout - time.Minute)
+		recentClaim := now.Add(-time.Hour)
+		stale := thesis(cmm.AgentThesisStatusProcessing, now.AddDate(0, 0, -5), &staleClaim, false)
+		testutil.InsertDocuments(t, models.AgentThesesModel,
+			stale,
+			thesis(cmm.AgentThesisStatusProcessing, now.AddDate(0, 0, -4), &recentClaim, false),
+			thesis(cmm.AgentThesisStatusProcessed, now.AddDate(0, 0, -3), nil, false),
+			thesis(cmm.AgentThesisStatusPending, now.AddDate(0, 0, -2), nil, true),
+		)
+
+		claimed, err := services.ClaimAgentThesesService(now)
+		testutil.RequireEmptyError(t, err)
+		if len(claimed) != 1 || claimed[0].ID != stale.ID {
+			t.Fatalf("tomadas = %d, se esperaba solo la vencida %s", len(claimed), stale.ID.Hex())
+		}
+	})
+}
+
+// opportunityOf oportunidad del trigger con el status y las condiciones enviadas
+func opportunityOf(idTrigger primitive.ObjectID, status cmm.CatalogStatus, idConditions ...primitive.ObjectID) models.OpportunitiesModelType {
+	opportunity := mongoOpportunity(status, time.Now().UTC().Add(time.Hour), false)
+	opportunity.IDTrigger = idTrigger
+	opportunity.Conditions = []models.Condition{}
+	for _, idCondition := range idConditions {
+		opportunity.Conditions = append(opportunity.Conditions, opportunityCondition(idCondition, cmm.GenericStatusActive))
+	}
+	return opportunity
+}
+
+// requireCanceledByDelete detiene la prueba si la oportunidad no quedo cancelada por CANCEL-DELETED
+func requireCanceledByDelete(t *testing.T, id primitive.ObjectID) {
+	t.Helper()
+	got := requireOpportunityStatus(t, id, cmm.OpportunityStatusCanceled)
+	if got.IDCancel == nil || *got.IDCancel != cmm.CancelReasonDeleted.ID {
+		t.Errorf("id_cancel = %v, se esperaba %s", got.IDCancel, cmm.CancelReasonDeleted.ID.Hex())
+	}
+}
+
+func TestDeleteConditionService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	t.Run("cascada a triggers y oportunidades", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		condition := mongoCondition(cmm.GenericStatusActive)
+		testutil.InsertDocuments(t, models.ConditionsModel, condition)
+
+		// oldVersion fue reemplazado por current (misma cadena); pending y unrelated no se tocan
+		idOldVersion, idCurrent, idPending, idUnrelated := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+		testutil.InsertDocuments(t, models.TriggersModel,
+			mongoTrigger(idOldVersion, "BTC-LONG", cmm.GenericStatusInactive, nil, true, condition.ID),
+			mongoTrigger(idCurrent, "BTC-LONG", cmm.GenericStatusActive, &idOldVersion, false, condition.ID),
+			mongoTrigger(idPending, "BTC-PENDING", cmm.GenericStatusPendingForApprove, nil, false, condition.ID),
+			mongoTrigger(idUnrelated, "ETH-LONG", cmm.GenericStatusActive, nil, false),
+		)
+
+		withCondition := opportunityOf(primitive.NewObjectID(), cmm.OpportunityStatusOngoing, condition.ID)
+		ofOldVersion := opportunityOf(idOldVersion, cmm.OpportunityStatusOngoing)
+		activeOfCurrent := opportunityOf(idCurrent, cmm.OpportunityStatusActive, condition.ID)
+		ofUnrelated := opportunityOf(idUnrelated, cmm.OpportunityStatusOngoing)
+		testutil.InsertDocuments(t, models.OpportunitiesModel, withCondition, ofOldVersion, activeOfCurrent, ofUnrelated)
+
+		cascade, err := services.DeleteConditionService(condition.ID, now)
+		testutil.RequireEmptyError(t, err)
+		if cascade.DeadTriggers != 1 || cascade.CanceledOpportunities != 2 {
+			t.Errorf("cascada = %+v, se esperaban 1 trigger y 2 oportunidades", cascade)
+		}
+
+		requireConditionStatus(t, condition.ID, cmm.GenericStatusDead)
+		requireTriggerStatus(t, idCurrent, cmm.GenericStatusDead, false)
+		requireTriggerStatus(t, idOldVersion, cmm.GenericStatusInactive, true)
+		requireTriggerStatus(t, idPending, cmm.GenericStatusPendingForApprove, false)
+		requireTriggerStatus(t, idUnrelated, cmm.GenericStatusActive, false)
+		requireCanceledByDelete(t, withCondition.ID)
+		requireCanceledByDelete(t, ofOldVersion.ID)
+		requireOpportunityStatus(t, activeOfCurrent.ID, cmm.OpportunityStatusActive)
+		requireOpportunityStatus(t, ofUnrelated.ID, cmm.OpportunityStatusOngoing)
+	})
+
+	t.Run("ya eliminada no cancela nada", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		condition := mongoCondition(cmm.GenericStatusDead)
+		testutil.InsertDocuments(t, models.ConditionsModel, condition)
+		opportunity := opportunityOf(primitive.NewObjectID(), cmm.OpportunityStatusOngoing, condition.ID)
+		testutil.InsertDocuments(t, models.OpportunitiesModel, opportunity)
+
+		_, err := services.DeleteConditionService(condition.ID, now)
+		testutil.RequireTrackingCode(t, err, "SOPRE128")
+		requireOpportunityStatus(t, opportunity.ID, cmm.OpportunityStatusOngoing)
+	})
+}
+
+func TestDeleteTriggerService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	t.Run("cancela las oportunidades en curso de toda la cadena", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idOldVersion, idCurrent, idOther := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+		testutil.InsertDocuments(t, models.TriggersModel,
+			mongoTrigger(idOldVersion, "BTC-LONG", cmm.GenericStatusInactive, nil, true),
+			mongoTrigger(idCurrent, "BTC-LONG", cmm.GenericStatusActive, &idOldVersion, false),
+			mongoTrigger(idOther, "ETH-LONG", cmm.GenericStatusActive, nil, false),
+		)
+		ofOldVersion := opportunityOf(idOldVersion, cmm.OpportunityStatusOngoing)
+		ofCurrent := opportunityOf(idCurrent, cmm.OpportunityStatusOngoing)
+		activeOfCurrent := opportunityOf(idCurrent, cmm.OpportunityStatusActive)
+		ofOther := opportunityOf(idOther, cmm.OpportunityStatusOngoing)
+		testutil.InsertDocuments(t, models.OpportunitiesModel, ofOldVersion, ofCurrent, activeOfCurrent, ofOther)
+
+		trigger := testutil.FindByID[models.TriggersModelType](t, models.TriggersModel, idCurrent)
+		cascade, err := services.DeleteTriggerService(trigger, now)
+		testutil.RequireEmptyError(t, err)
+		if cascade.DeadTriggers != 1 || cascade.CanceledOpportunities != 2 {
+			t.Errorf("cascada = %+v, se esperaban 1 trigger y 2 oportunidades", cascade)
+		}
+
+		requireTriggerStatus(t, idCurrent, cmm.GenericStatusDead, false)
+		requireTriggerStatus(t, idOther, cmm.GenericStatusActive, false)
+		requireCanceledByDelete(t, ofOldVersion.ID)
+		requireCanceledByDelete(t, ofCurrent.ID)
+		requireOpportunityStatus(t, activeOfCurrent.ID, cmm.OpportunityStatusActive)
+		requireOpportunityStatus(t, ofOther.ID, cmm.OpportunityStatusOngoing)
+	})
+
+	t.Run("pendiente de aprobacion no se elimina", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idTrigger := primitive.NewObjectID()
+		testutil.InsertDocuments(t, models.TriggersModel, mongoTrigger(idTrigger, "BTC-LONG", cmm.GenericStatusPendingForApprove, nil, false))
+		opportunity := opportunityOf(idTrigger, cmm.OpportunityStatusOngoing)
+		testutil.InsertDocuments(t, models.OpportunitiesModel, opportunity)
+
+		trigger := testutil.FindByID[models.TriggersModelType](t, models.TriggersModel, idTrigger)
+		_, err := services.DeleteTriggerService(trigger, now)
+		testutil.RequireTrackingCode(t, err, "SOPRE135")
+		requireTriggerStatus(t, idTrigger, cmm.GenericStatusPendingForApprove, false)
+		requireOpportunityStatus(t, opportunity.ID, cmm.OpportunityStatusOngoing)
+	})
+}
+
+func TestReviveConditionService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name          string
+		status        cmm.CatalogStatus
+		webhookOnly   bool
+		wantNextRunAt bool
+		wantCode      string
+	}{
+		{"de cronjob se evalua en el siguiente ciclo", cmm.GenericStatusDead, false, true, ""},
+		{"de webhook queda sin vencimiento", cmm.GenericStatusDead, true, false, ""},
+		{"no eliminada", cmm.GenericStatusActive, false, false, "SOPRE138"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.RequireMongo(t)
+			condition := mongoCondition(tt.status)
+			condition.IsWebhookOnly = tt.webhookOnly
+			condition.IsProcessing = true
+			condition.FailedAttempts = 3
+			testutil.InsertDocuments(t, models.ConditionsModel, condition)
+
+			err := services.ReviveConditionService(condition, now)
+			if tt.wantCode != "" {
+				testutil.RequireTrackingCode(t, err, tt.wantCode)
+				requireConditionStatus(t, condition.ID, tt.status)
+				return
+			}
+
+			testutil.RequireEmptyError(t, err)
+			got := requireConditionStatus(t, condition.ID, cmm.GenericStatusInactive)
+			if got.IsProcessing || got.FailedAttempts != 0 {
+				t.Errorf("is_processing = %v y failed_attempts = %d, se esperaban false y 0", got.IsProcessing, got.FailedAttempts)
+			}
+			if gotNext := got.NextExecutionAt != nil && got.NextExecutionAt.Equal(now); gotNext != tt.wantNextRunAt {
+				t.Errorf("next_execution_at = %v, se esperaba ahora: %v", got.NextExecutionAt, tt.wantNextRunAt)
+			}
+			if !tt.wantNextRunAt && got.NextExecutionAt != nil {
+				t.Errorf("next_execution_at = %v, se esperaba nil", got.NextExecutionAt)
+			}
+		})
+	}
+}
+
+func TestReviveTriggerService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name     string
+		status   cmm.CatalogStatus
+		want     cmm.CatalogStatus
+		wantCode string
+	}{
+		{"eliminado vuelve a activo", cmm.GenericStatusDead, cmm.GenericStatusActive, ""},
+		{"no eliminado", cmm.GenericStatusInactive, cmm.GenericStatusInactive, "SOPRE140"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.RequireMongo(t)
+			idTrigger := primitive.NewObjectID()
+			testutil.InsertDocuments(t, models.TriggersModel, mongoTrigger(idTrigger, "BTC-LONG", tt.status, nil, false))
+
+			err := services.ReviveTriggerService(idTrigger, now)
+			if tt.wantCode != "" {
+				testutil.RequireTrackingCode(t, err, tt.wantCode)
+			} else {
+				testutil.RequireEmptyError(t, err)
+			}
+			requireTriggerStatus(t, idTrigger, tt.want, false)
+		})
+	}
+}
+
+// insertPortfolio inserta un portfolio vacio y retorna su id
+func insertPortfolio(t *testing.T) primitive.ObjectID {
+	t.Helper()
+	portfolio := models.PortfolioModelType{ID: primitive.NewObjectID(), RecordOwnerData: models.RecordOwnerData{IDUser: primitive.NewObjectID()}, Assets: []models.PortfolioAsset{}}
+	testutil.InsertDocuments(t, models.PortfolioModel, portfolio)
+	return portfolio.ID
+}
+
+// portfolioQuantities cantidad de cada asset en la cartera guardada del portfolio
+func portfolioQuantities(t *testing.T, idPortfolio primitive.ObjectID) map[primitive.ObjectID]float64 {
+	t.Helper()
+	portfolio := testutil.FindByID[models.PortfolioModelType](t, models.PortfolioModel, idPortfolio)
+	quantities := map[primitive.ObjectID]float64{}
+	for _, asset := range portfolio.Assets {
+		quantities[asset.IDAsset] = asset.Quantity
+	}
+	return quantities
+}
+
+// portfolioMongoTx transaccion del portfolio sobre el asset (nil para depositos y retiros)
+func portfolioMongoTx(idPortfolio primitive.ObjectID, idAsset *primitive.ObjectID, status cmm.CatalogStatus, day int, quantity float64) models.PortfolioTransactionsModelType {
+	transaction := portfolioTx(primitive.NewObjectID(), status, day, quantity, quantity*100, 0)
+	transaction.IDPortfolio = idPortfolio
+	transaction.IDAsset = idAsset
+	return transaction
+}
+
+// createPortfolioTx crea la transaccion con el servicio y detiene la prueba si falla
+func createPortfolioTx(t *testing.T, transaction models.PortfolioTransactionsModelType) {
+	t.Helper()
+	_, err := services.CreatePortfolioTransactionService(transaction)
+	testutil.RequireEmptyError(t, err)
+}
+
+func TestCreatePortfolioTransactionService_Mongo(t *testing.T) {
+	idAsset := primitive.NewObjectID()
+
+	t.Run("compras y ventas actualizan la cartera", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idPortfolio := insertPortfolio(t)
+		createPortfolioTx(t, portfolioMongoTx(idPortfolio, &idAsset, cmm.TransactionTypeBuy, 1, 3))
+		createPortfolioTx(t, portfolioMongoTx(idPortfolio, &idAsset, cmm.TransactionTypeSell, 2, 1))
+
+		if got := portfolioQuantities(t, idPortfolio)[idAsset]; got != 2 {
+			t.Errorf("cantidad = %v, se esperaba 2", got)
+		}
+	})
+
+	t.Run("deposito no mueve la cartera", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idPortfolio := insertPortfolio(t)
+		createPortfolioTx(t, portfolioMongoTx(idPortfolio, nil, cmm.TransactionTypeDeposit, 1, 10))
+
+		if got := portfolioQuantities(t, idPortfolio); len(got) != 0 {
+			t.Errorf("cartera = %v, se esperaba vacia", got)
+		}
+		if got := testutil.CountDocuments(t, models.PortfolioTransactionsModel, bson.M{"id_portfolio": idPortfolio}); got != 1 {
+			t.Errorf("transacciones = %d, se esperaba 1", got)
+		}
+	})
+
+	t.Run("venta mayor a lo disponible hace rollback", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idPortfolio := insertPortfolio(t)
+		createPortfolioTx(t, portfolioMongoTx(idPortfolio, &idAsset, cmm.TransactionTypeBuy, 1, 1))
+
+		sell := portfolioMongoTx(idPortfolio, &idAsset, cmm.TransactionTypeSell, 2, 5)
+		_, err := services.CreatePortfolioTransactionService(sell)
+		testutil.RequireTrackingCode(t, err, "SOPRE073")
+
+		if got := testutil.CountDocuments(t, models.PortfolioTransactionsModel, bson.M{"_id": sell.ID}); got != 0 {
+			t.Errorf("la venta quedo guardada (%d), se esperaba rollback", got)
+		}
+		if got := portfolioQuantities(t, idPortfolio)[idAsset]; got != 1 {
+			t.Errorf("cantidad = %v, se esperaba 1", got)
+		}
+	})
+}
+
+func TestReplacePortfolioTransactionService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	idPortfolio := insertPortfolio(t)
+	idAssetA, idAssetB := primitive.NewObjectID(), primitive.NewObjectID()
+	previous := portfolioMongoTx(idPortfolio, &idAssetA, cmm.TransactionTypeBuy, 1, 2)
+	createPortfolioTx(t, previous)
+
+	// Cambia de asset: el anterior sale de la cartera y entra el nuevo
+	updated := previous
+	updated.IDAsset = &idAssetB
+	err := services.ReplacePortfolioTransactionService(previous, updated)
+	testutil.RequireEmptyError(t, err)
+
+	got := portfolioQuantities(t, idPortfolio)
+	if _, ok := got[idAssetA]; ok || got[idAssetB] != 2 {
+		t.Errorf("cartera = %v, se esperaba solo %s con 2", got, idAssetB.Hex())
+	}
+}
+
+func TestDeletePortfolioTransactionService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	idAsset := primitive.NewObjectID()
+
+	t.Run("borrar la unica compra saca el asset", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idPortfolio := insertPortfolio(t)
+		buy := portfolioMongoTx(idPortfolio, &idAsset, cmm.TransactionTypeBuy, 1, 2)
+		createPortfolioTx(t, buy)
+
+		err := services.DeletePortfolioTransactionService(buy, now)
+		testutil.RequireEmptyError(t, err)
+		if got := portfolioQuantities(t, idPortfolio); len(got) != 0 {
+			t.Errorf("cartera = %v, se esperaba vacia", got)
+		}
+	})
+
+	t.Run("compra con una venta posterior no se borra", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idPortfolio := insertPortfolio(t)
+		buy := portfolioMongoTx(idPortfolio, &idAsset, cmm.TransactionTypeBuy, 1, 2)
+		createPortfolioTx(t, buy)
+		createPortfolioTx(t, portfolioMongoTx(idPortfolio, &idAsset, cmm.TransactionTypeSell, 2, 1))
+
+		err := services.DeletePortfolioTransactionService(buy, now)
+		testutil.RequireTrackingCode(t, err, "SOPRE073")
+		if got := testutil.CountDocuments(t, models.PortfolioTransactionsModel, bson.M{"_id": buy.ID, "logical_delete": false}); got != 1 {
+			t.Errorf("la compra quedo borrada, se esperaba rollback")
+		}
+		if got := portfolioQuantities(t, idPortfolio)[idAsset]; got != 1 {
+			t.Errorf("cantidad = %v, se esperaba 1", got)
 		}
 	})
 }
