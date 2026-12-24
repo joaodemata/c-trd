@@ -175,23 +175,35 @@ func ChartBars(bars []Bar) []models.BacktestChartBar {
 	return chartBars
 }
 
-// ValidateChartTimeframe valida que la distancia entre velas sea la de la temporalidad. Tolera 1 hora en temporalidades
-// de un dia o mas (cambio de horario) y 3 dias en la mensual (meses de 28 a 31 dias). Una distancia mayor es un hueco:
-// sin allowSessionGaps es un error y con allowSessionGaps se retorna en la lista. Si mas de la mitad de las distancias
-// son huecos la temporalidad no es la del CSV
+// Con allowSessionGaps al menos 1 de cada chartMinOnTimeframeShare distancias entre velas debe ser de la temporalidad.
+// Una accion en 4 horas es el peor caso real: la sesion de 6.5h deja 2 velas por dia (09:30 y 13:30 ET), un paso de 4h
+// y un hueco nocturno o de fin de semana, asi que la mitad de los pasos son de la temporalidad (los feriados no lo
+// bajan porque cada dia aporta un paso de 4h y un hueco; solo los dias de cierre temprano, ~3 al año). Un CSV de una
+// temporalidad mayor subido con una menor (ej: 1D como 4H) no tiene ningun paso de la temporalidad. 1/3 deja margen a
+// ambos lados: a dias de media sesion y mercados con pausa al mediodia, y a un CSV mal etiquetado
+const chartMinOnTimeframeShare = 3
+
+// ValidateChartTimeframe valida que la distancia entre velas sea la de la temporalidad, dentro de los limites de
+// timeframeBounds. Una distancia menor al limite inferior es un error (BTCHRE013). Una mayor al limite superior es un
+// hueco: sin allowSessionGaps es un error (BTCHRE014) y con allowSessionGaps se retorna en la lista con las velas que
+// faltan (siempre 1 o mas). Con allowSessionGaps, si menos de 1 de cada chartMinOnTimeframeShare distancias esta dentro
+// de los limites, la temporalidad no es la del CSV (BTCHRE015); sin allowSessionGaps nunca llega ahi porque el primer
+// hueco ya es un error
 func ValidateChartTimeframe(bars []Bar, timeframe time.Duration, allowSessionGaps bool) ([]models.BacktestGap, *cmm.ErrorHandler) {
 	gaps := []models.BacktestGap{}
 	if timeframe <= 0 {
 		return gaps, cmm.NewErrorHandler(fmt.Errorf("timeframe %s", timeframe), "La temporalidad debe ser mayor a 0", cmm.LevelError, "BTCHRE012")
 	}
 
-	tolerance := timeframeTolerance(timeframe)
+	lower, upper := timeframeBounds(timeframe, allowSessionGaps)
+	onTimeframe := 0
 	for i := 1; i < len(bars); i++ {
 		step := bars[i].Time.Sub(bars[i-1].Time)
-		if step < timeframe-tolerance {
+		if step < lower {
 			return gaps, cmm.NewErrorHandler(fmt.Errorf("step %s timeframe %s at %s", step, timeframe, bars[i].Time.Format(time.RFC3339)), fmt.Sprintf("Hay velas a %s de distancia (%s), la temporalidad del trigger es %s", step, bars[i].Time.Format(time.RFC3339), timeframe), cmm.LevelError, "BTCHRE013")
 		}
-		if step <= timeframe+tolerance {
+		if step <= upper {
+			onTimeframe++
 			continue
 		}
 
@@ -204,14 +216,41 @@ func ValidateChartTimeframe(bars []Bar, timeframe time.Duration, allowSessionGap
 	}
 
 	steps := len(bars) - 1
-	if steps > 0 && len(gaps)*2 > steps {
-		return gaps, cmm.NewErrorHandler(fmt.Errorf("gaps %d steps %d", len(gaps), steps), fmt.Sprintf("%d de %d distancias entre velas son huecos: la temporalidad del CSV no es %s", len(gaps), steps, timeframe), cmm.LevelError, "BTCHRE015")
+	if steps > 0 && onTimeframe*chartMinOnTimeframeShare < steps {
+		return gaps, cmm.NewErrorHandler(fmt.Errorf("on timeframe %d steps %d gaps %d", onTimeframe, steps, len(gaps)), fmt.Sprintf("Solo %d de %d distancias entre velas son de %s (%d huecos): la temporalidad del CSV no es %s", onTimeframe, steps, timeframe, len(gaps), timeframe), cmm.LevelError, "BTCHRE015")
 	}
 
 	return gaps, cmm.NewEmptyErrorHandler()
 }
 
-// timeframeTolerance margen de la distancia entre velas segun la temporalidad
+// timeframeBounds distancia minima y maxima entre dos velas seguidas que no son un hueco. Por defecto es la
+// temporalidad +- timeframeTolerance. Con allowSessionGaps, la semanal y la mensual se fechan en el primer dia habil
+// del periodo, y un feriado o fin de semana al inicio lo corre:
+//   - Semanal +- 3 dias (4 a 10 dias): un lunes feriado deja pasos de 6 y 8 dias, y un cierre de lunes a miercoles
+//     (ej: huracan Sandy 2012) de 5. Velas diarias (pasos de 1 dia) siguen fallando con BTCHRE013 y una semana sin
+//     velas (14 dias) sigue siendo un hueco
+//   - Mensual +- 8 dias (22 a 38 dias): en EEUU los pasos van de 27 (sep 4 2018 -> oct 1) a 34 dias (dic 1 2015 ->
+//     ene 4 2016); los feriados largos de otros mercados corren mas el inicio (Shanghai cierra la semana dorada de
+//     octubre: sep 1 2023 -> oct 9 son 38 dias y oct 9 -> nov 1 son 23). Velas semanales (7 dias) siguen fallando con
+//     BTCHRE013 y un mes sin velas (~60 dias) sigue siendo un hueco
+//
+// Intradia y diaria no cambian: los huecos de sesion de esas temporalidades son mas largos, nunca mas cortos
+func timeframeBounds(timeframe time.Duration, allowSessionGaps bool) (time.Duration, time.Duration) {
+	day := 24 * time.Hour
+	if allowSessionGaps && timeframe >= 28*day {
+		return timeframe - 8*day, timeframe + 8*day
+	}
+	if allowSessionGaps && timeframe >= 7*day {
+		return timeframe - 3*day, timeframe + 3*day
+	}
+
+	tolerance := timeframeTolerance(timeframe)
+	return timeframe - tolerance, timeframe + tolerance
+}
+
+// timeframeTolerance margen de la distancia entre velas sin huecos de sesion: 1 hora en temporalidades de un dia o mas
+// (cambio de horario), 3 dias en la mensual (meses de 28 a 31 dias contra los 30 de ParseTimeframeTag) y 0 en intradia.
+// Con allowSessionGaps la semanal y la mensual usan los limites mas amplios de timeframeBounds
 func timeframeTolerance(timeframe time.Duration) time.Duration {
 	if timeframe >= 28*24*time.Hour {
 		return 3 * 24 * time.Hour
