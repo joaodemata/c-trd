@@ -165,7 +165,7 @@ func CountDocuments(t testing.TB, collection *mongo.Collection, filter bson.M) i
 }
 
 // CreateIndex crea el indice para la prueba y lo borra al terminar, asi no afecta a las demas pruebas del paquete.
-// Los indices de los ambientes los crean los scripts de scripts/, no el codigo
+// Los indices de los ambientes los crea scripts/ensure_indexes.js en cada deploy, no el codigo
 func CreateIndex(t testing.TB, collection *mongo.Collection, index mongo.IndexModel) {
 	t.Helper()
 	name, err := collection.Indexes().CreateOne(MongoContext(t), index)

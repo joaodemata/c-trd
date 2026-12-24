@@ -125,6 +125,27 @@ If Mongo was already started standalone, the `mongo-data` volume can be kept: cr
 then deploy again or run `sudo docker compose up -d mongo`. The healthcheck initiates the replica set
 on the existing data.
 
+## Indexes
+
+All the indexes are defined in one place, `scripts/ensure_indexes.js`, and the deploy runs it on every
+push (step _Verificar indices_, before the new version starts). For each index it:
+
+- does nothing if it exists with the same definition (by name, or by its fields if it was created by
+  hand with another name);
+- creates it if it is missing;
+- reports a **conflict** if it exists with another definition, and never drops it.
+
+If there is a conflict, or a unique index can't be built because of duplicated data, the step fails
+and the deploy stops before starting the new version. Fix it by hand (remove the duplicates, or
+`db.<collection>.dropIndex("<name>")` if the old definition is wrong) and re-run the job.
+
+To add an index, add it to `INDEXES` in the script and deploy. Indexes that are not in the script are
+never touched. To see what the script would do without changing anything (through the tunnel):
+
+```powershell
+mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --eval "var DRY_RUN = true" --file scripts/ensure_indexes.js
+```
+
 ## First deploy
 
 The runners deploy by themselves: nothing is copied or cloned by hand. On each push to an environment
@@ -261,7 +282,7 @@ claude            # run /login, follow the link, then /exit
 **Catalogs and `claude` user** (once per environment, through the same tunnel as the super user). The
 script creates the `AGENT` privilege, the `STATUS-PENDING-FOR-APPROVE` and `STATUS-NOT-APPROVED`
 generic statuses, the
-`AGENT_THESIS_STATUS` and `AGENT_RUN_STATUS` catalogs, the indexes of `agent_theses` and `agent_runs`, and the user `claude`
+`AGENT_THESIS_STATUS` and `AGENT_RUN_STATUS` catalogs and the user `claude`
 with a fixed id (the same in every environment):
 
 ```powershell
@@ -412,9 +433,8 @@ built into the API image as `/app/backtester` and runs **inside the API containe
 never inside the HTTP server or the conditions cron. Each run marks stale runs as failed, processes up
 to 10 queued runs (oldest first) and exits.
 
-**Catalogs and indexes** (once per environment, through the same tunnel as the super user): creates
-the `BACKTEST_RUN_STATUS` catalog and the indexes of `backtest_datasets`, `backtest_runs` and
-`condition_evaluations`:
+**Catalogs** (once per environment, through the same tunnel as the super user): creates the
+`BACKTEST_RUN_STATUS` catalog:
 
 ```powershell
 $env:JM_CTRD_MDB_USER = "ctrd_dev"

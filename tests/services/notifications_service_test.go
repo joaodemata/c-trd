@@ -34,7 +34,7 @@ func mongoNotification(typeNotification cmm.CatalogStatus, status cmm.CatalogSta
 
 func TestCreateNotificationService_Mongo(t *testing.T) {
 	testutil.RequireMongo(t)
-	// Mismo indice que scripts/create_notification_catalogs.js
+	// Mismo indice que scripts/ensure_indexes.js
 	testutil.CreateIndex(t, models.NotificationsModel, mongo.IndexModel{
 		Keys:    bson.D{{Key: "dedup_key", Value: 1}},
 		Options: options.Index().SetUnique(true),

@@ -145,7 +145,7 @@ func TestMain(m *testing.M) {
   as `common/constants.go` and the `scripts/`. Read back with `testutil.FindByID[T](t, collection, id)`
   and `testutil.CountDocuments(t, collection, filter)`, or with the collection and
   `testutil.MongoContext(t)` for other queries.
-- **Indexes** from the `scripts/` are not created. A test that depends on one (a unique index that
+- **Indexes** from `scripts/ensure_indexes.js` are not created. A test that depends on one (a unique index that
   makes an insert fail) creates it with `testutil.CreateIndex(t, collection, index)`, which drops it
   when the test ends so the other tests of the package don't see it.
 - **Rollbacks**: for a service with a transaction, also test the failure path and assert that the
