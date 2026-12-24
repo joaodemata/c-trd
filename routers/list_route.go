@@ -52,6 +52,8 @@ func listRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Get("/list/backtest_datasets", c.ListBacktestDatasetsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListBacktestDatasetsFormatValidate)
 	api.Get("/list/backtest_runs", c.ListBacktestRunsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListBacktestRunsFormatValidate)
 	api.Get("/list/backtest_run", c.GetBacktestRunController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.GetBacktestRunFormatValidate, dv.GetBacktestRunDataValidate)
+	// Velas del CSV de la corrida para el grafico del frontend
+	api.Get("/list/backtest_run_bars", c.GetBacktestRunBarsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.GetBacktestRunFormatValidate, dv.GetBacktestRunDataValidate)
 
 	return server
 

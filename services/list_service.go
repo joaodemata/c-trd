@@ -1756,7 +1756,6 @@ func GetBacktestDatasetsService(Limit int, Page int, Search string, IdAsset prim
 		filter["$or"] = []bson.M{
 			{"tag_asset": regexPattern},
 			{"asset": regexPattern},
-			{"signal_tags": regexPattern},
 		}
 	}
 

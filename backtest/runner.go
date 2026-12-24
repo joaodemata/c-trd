@@ -57,21 +57,15 @@ func ProcessQueuedBacktests(maxRuns int) int {
 // ExecuteBacktestRun ejecuta una corrida y retorna con que cerrarla. Cualquier error la cierra como fallida con el
 // mensaje y el tracking code
 func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFinish {
-	// 1. Velas y señales del trigger en el archivo copiado al encolar
+	// 1. Velas del archivo copiado al encolar
 	content, err := services.ReadBacktestDatasetFileService(run.DatasetSha256)
 	if !err.IsEmtpy() {
 		return failedFinish(run.ID, err)
 	}
 
-	chart, err := ParseChartCSV(content)
+	bars, err := ParseChartCSV(content)
 	if !err.IsEmtpy() {
 		return failedFinish(run.ID, err)
-	}
-
-	signals, hasSignals := chart.Signals[strings.ToUpper(run.TagTrigger)]
-	if !hasSignals {
-		errSignals := cmm.NewErrorHandler(fmt.Errorf("tag %s", run.TagTrigger), fmt.Sprintf("El dataset no tiene la columna %s%s", cmm.BacktestSignalColumnPrefix, run.TagTrigger), cmm.LevelError, "BTRUNE001")
-		return failedFinish(run.ID, errSignals)
 	}
 
 	isLong, err := IsLongAction(run.TagAction)
@@ -85,11 +79,7 @@ func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFi
 	}
 	timeframe := cmm.ParseTimeframeTag(run.TagCandlestickTimeframe)
 
-	if err := ValidateSignalLevels(chart.Bars, signals, isLong); !err.IsEmtpy() {
-		return failedFinish(run.ID, err)
-	}
-
-	// 2. Condiciones actuales del trigger
+	// 2. Trigger actual: su pine_code debe ser el mismo que al encolar
 	trigger, err := services.GetTriggerService(run.IDTrigger)
 	if !err.IsEmtpy() {
 		return failedFinish(run.ID, err)
@@ -99,6 +89,27 @@ func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFi
 		return failedFinish(run.ID, errTrigger)
 	}
 
+	pineCode, err := runPineCode(run, trigger)
+	if !err.IsEmtpy() {
+		return failedFinish(run.ID, err)
+	}
+
+	// 3. Señales: las alertas del pine_code sobre las velas
+	alerts, err := RunPineScript(PineRunnerBin(), pineCode, bars, timeframe)
+	if !err.IsEmtpy() {
+		return failedFinish(run.ID, err)
+	}
+
+	signals, err := SignalsFromAlerts(bars, alerts)
+	if !err.IsEmtpy() {
+		return failedFinish(run.ID, err)
+	}
+
+	if err := ValidateSignalLevels(bars, signals, isLong); !err.IsEmtpy() {
+		return failedFinish(run.ID, err)
+	}
+
+	// 4. Condiciones actuales del trigger
 	idConditions := make([]primitive.ObjectID, len(trigger.Conditions))
 	for i, condition := range trigger.Conditions {
 		idConditions[i] = condition.IDCondition
@@ -123,8 +134,8 @@ func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFi
 		return failedFinish(run.ID, err)
 	}
 
-	// 3. Fuentes del estado de cada condicion, solo con datos hasta el cierre de la ultima vela
-	lastClose := chart.Bars[len(chart.Bars)-1].Time.Add(timeframe)
+	// 5. Fuentes del estado de cada condicion, solo con datos hasta el cierre de la ultima vela
+	lastClose := bars[len(bars)-1].Time.Add(timeframe)
 	timelines := make([]ConditionTimeline, 0, len(conditions))
 	runConditions := make([]models.BacktestRunCondition, 0, len(conditions))
 	for _, condition := range conditions {
@@ -142,9 +153,9 @@ func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFi
 		check = NewConditionCheck(timelines, coverage)
 	}
 
-	// 4. Las dos variantes con las mismas señales
+	// 6. Las dos variantes con las mismas señales
 	input := SimulationInput{
-		Bars: chart.Bars, Signals: signals, Timeframe: timeframe, IsLong: isLong, MaxBars: run.MaxCandlestickQty,
+		Bars: bars, Signals: signals, Timeframe: timeframe, IsLong: isLong, MaxBars: run.MaxCandlestickQty,
 		FeeBps: run.Settings.FeeBps, SlippageBps: run.Settings.SlippageBps, CheckConditions: check,
 	}
 
@@ -166,7 +177,7 @@ func ExecuteBacktestRun(run models.BacktestRunsModelType) services.BacktestRunFi
 		return failedFinish(run.ID, errTrades)
 	}
 
-	// 5. Cobertura de cada condicion y metricas
+	// 7. Cobertura de cada condicion y metricas
 	for i := range runConditions {
 		counter, has := coverage[runConditions[i].IDCondition]
 		if !has || counter.Checks == 0 {
@@ -193,6 +204,20 @@ func IsLongAction(tagAction string) (bool, *cmm.ErrorHandler) {
 		return false, cmm.NewErrorHandler(fmt.Errorf("action %q", tagAction), fmt.Sprintf("La accion %q no tiene un sentido de compra o venta conocido", tagAction), cmm.LevelError, "BTRUNE006")
 	}
 	return isLong, cmm.NewEmptyErrorHandler()
+}
+
+// runPineCode pine_code del trigger para la corrida. Falla si el trigger no tiene codigo o si cambio despues de encolar
+func runPineCode(run models.BacktestRunsModelType, trigger models.TriggersModelType) (string, *cmm.ErrorHandler) {
+	if trigger.PineCode == nil || strings.TrimSpace(*trigger.PineCode) == "" {
+		return "", cmm.NewErrorHandler(fmt.Errorf("trigger %s", trigger.Tag), "El trigger no tiene pine_code: sus señales salen de ejecutarlo", cmm.LevelError, "BTRUNE007")
+	}
+
+	currentSha256 := services.PineCodeSha256Service(trigger.PineCode)
+	if run.PineCodeSha256 == nil || *run.PineCodeSha256 != *currentSha256 {
+		return "", cmm.NewErrorHandler(fmt.Errorf("trigger %s", trigger.Tag), "El pine_code del trigger cambio despues de encolar la corrida: vuelve a encolarla", cmm.LevelError, "BTRUNE008")
+	}
+
+	return *trigger.PineCode, cmm.NewEmptyErrorHandler()
 }
 
 // buildConditionTimeline fuentes del estado de la condicion segun condition_source: las evaluaciones guardadas hasta

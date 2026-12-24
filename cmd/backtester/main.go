@@ -4,7 +4,8 @@
 // marca fallidas las corridas abandonadas, procesa hasta -max-runs corridas y termina.
 //
 // Variables de entorno: las mismas de la API (JM_CTRD_MDB_*, JM_CTRD_SECRET_* de los proveedores y
-// JM_CTRD_BACKTESTS_DIR). En Windows se leen del .env como en main.go
+// JM_CTRD_BACKTESTS_DIR) y JM_CTRD_PINE_RUNNER_BIN, la ruta de tools/pine_runner (por defecto pine_runner en el PATH;
+// en la imagen /app/pine_runner). En Windows se leen del .env como en main.go
 package main
 
 import (
