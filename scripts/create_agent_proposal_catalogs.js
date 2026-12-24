@@ -1,10 +1,8 @@
 // Prepara la base de datos para la empresa de agentes (fase 1): catalogos AGENT_PROPOSAL_TYPE (asset, ajustar o
-// retirar condicion, callback y feature) y AGENT_PROPOSAL_STATUS (pendiente, aprobada, rechazada e implementada),
-// indices de agent_proposals, del cupo semanal de tesis del agente y de las revisiones que se guardan en agent_runs.
-// Tambien deja reviews: [] en las corridas que ya existian.
+// retirar condicion, callback y feature) y AGENT_PROPOSAL_STATUS (pendiente, aprobada, rechazada e implementada).
+// Tambien deja reviews: [] en las corridas que ya existian. Los indices estan en scripts/ensure_indexes.js (el deploy lo ejecuta).
 // Los ids son fijos para que el catalogo sea el mismo en todos los ambientes (mismos valores que common/constants.go).
-// Se puede ejecutar varias veces: los catalogos se crean si faltan y si existen no se tocan; createIndex no hace nada
-// si el indice ya existe con las mismas opciones.
+// Se puede ejecutar varias veces: los catalogos se crean si faltan y si existen no se tocan.
 //
 //   mongosh "mongodb://localhost:27017/ctrd" --file scripts/create_agent_proposal_catalogs.js
 
@@ -102,19 +100,8 @@ for (const catalog of CATALOGS) {
   );
 }
 
-// Bandeja de revision (/list/agent_proposals): por status o por tipo, las mas recientes primero
-db.agent_proposals.createIndex({ tag_status: 1, created_date: -1 }, { name: "idx_agent_proposals_status_created" });
-db.agent_proposals.createIndex({ tag_type: 1, created_date: -1 }, { name: "idx_agent_proposals_type_created" });
-
-// Cupo semanal de tesis del usuario agente
-db.agent_theses.createIndex({ id_user: 1, created_date: -1 }, { name: "idx_agent_theses_user_created" });
-
-// La revision de una condicion o un trigger se guarda en la corrida que lo creo
-db.agent_runs.createIndex({ id_trigger: 1 }, { name: "idx_agent_runs_trigger" });
-db.agent_runs.createIndex({ id_conditions: 1 }, { name: "idx_agent_runs_conditions" });
-
 // Las corridas anteriores no tenian revisiones
 const migrated = db.agent_runs.updateMany({ reviews: { $exists: false } }, { $set: { reviews: [] } });
 print(`agent_runs sin reviews: ${migrated.modifiedCount} actualizadas`);
 
-print("Catalogos e indices de la empresa de agentes listos");
+print("Catalogos de la empresa de agentes listos");
