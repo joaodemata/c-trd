@@ -254,3 +254,111 @@ func TestGetCatalogByTagService_Mongo(t *testing.T) {
 		})
 	}
 }
+
+// visibleOpportunity oportunidad del dueño con la visibilidad enviada
+func visibleOpportunity(idOwner primitive.ObjectID, visibility cmm.CatalogStatus, allowedUsers []primitive.ObjectID, createdDate time.Time) models.OpportunitiesModelType {
+	if allowedUsers == nil {
+		allowedUsers = []primitive.ObjectID{}
+	}
+	return models.OpportunitiesModelType{
+		ID:                   primitive.NewObjectID(),
+		Asset:                "Bitcoin",
+		RecordOwnerData:      models.RecordOwnerData{IDUser: idOwner},
+		RecordVisibilityData: models.RecordVisibilityData{IDTypeVisibility: visibility.ID, TagTypeVisibility: visibility.Tag, AllowedUsers: allowedUsers},
+		CreatedDate:          createdDate,
+	}
+}
+
+func TestGetOpportunitiesService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	idOwner, idAllowed, idStranger := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+
+	public := visibleOpportunity(idOwner, cmm.VisibilityPublic, nil, base.Add(-time.Hour))
+	private := visibleOpportunity(idOwner, cmm.VisibilityPrivate, nil, base.Add(-2*time.Hour))
+	whitelist := visibleOpportunity(idOwner, cmm.VisibilityWhitelist, []primitive.ObjectID{idAllowed}, base.Add(-3*time.Hour))
+	deleted := visibleOpportunity(idOwner, cmm.VisibilityPublic, nil, base)
+	deleted.LogicalDelete = true
+	ethereum := visibleOpportunity(idOwner, cmm.VisibilityPublic, nil, base.Add(-4*time.Hour))
+	ethereum.Asset = "Ethereum"
+	testutil.InsertDocuments(t, models.OpportunitiesModel, public, private, whitelist, deleted, ethereum)
+
+	tests := []struct {
+		name      string
+		idUser    primitive.ObjectID
+		search    string
+		limit     int
+		page      int
+		wantIDs   []primitive.ObjectID
+		wantTotal int64
+	}{
+		{"anonimo solo publicas", primitive.NilObjectID, "", 10, 1, []primitive.ObjectID{public.ID, ethereum.ID}, 2},
+		{"dueño ve todas las suyas", idOwner, "", 10, 1, []primitive.ObjectID{public.ID, private.ID, whitelist.ID, ethereum.ID}, 4},
+		{"en lista blanca", idAllowed, "", 10, 1, []primitive.ObjectID{public.ID, whitelist.ID, ethereum.ID}, 3},
+		{"otro usuario solo publicas", idStranger, "", 10, 1, []primitive.ObjectID{public.ID, ethereum.ID}, 2},
+		{"busqueda sin mayusculas", idOwner, "ethe", 10, 1, []primitive.ObjectID{ethereum.ID}, 1},
+		{"segunda pagina", idOwner, "", 2, 2, []primitive.ObjectID{whitelist.ID, ethereum.ID}, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, total, err := services.GetOpportunitiesService(tt.limit, tt.page, tt.search, time.Time{}, time.Time{}, tt.idUser)
+			testutil.RequireEmptyError(t, err)
+			if total != tt.wantTotal {
+				t.Errorf("total = %d, se esperaba %d", total, tt.wantTotal)
+			}
+			if len(got) != len(tt.wantIDs) {
+				t.Fatalf("oportunidades = %d, se esperaban %d", len(got), len(tt.wantIDs))
+			}
+			for i, want := range tt.wantIDs {
+				if got[i].ID != want {
+					t.Errorf("oportunidad %d = %s, se esperaba %s (mas recientes primero)", i, got[i].ID.Hex(), want.Hex())
+				}
+			}
+		})
+	}
+}
+
+func TestGetConditionsService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	idOwner := primitive.NewObjectID()
+	pine := "codigo pine"
+	condition := models.ConditionsModelType{
+		ID:              primitive.NewObjectID(),
+		Tag:             "RSI-BTC",
+		IDStatus:        cmm.GenericStatusActive.ID,
+		TagStatus:       cmm.GenericStatusActive.Tag,
+		IDWebhook:       primitive.NewObjectID(),
+		PineCode:        &pine,
+		RecordOwnerData: models.RecordOwnerData{IDUser: idOwner},
+	}
+	inactive := models.ConditionsModelType{ID: primitive.NewObjectID(), Tag: "MACD-ETH", IDStatus: cmm.GenericStatusInactive.ID, TagStatus: cmm.GenericStatusInactive.Tag}
+	testutil.InsertDocuments(t, models.ConditionsModel, condition, inactive)
+
+	tests := []struct {
+		name        string
+		idUser      primitive.ObjectID
+		isSuperUser bool
+		wantWebhook bool
+	}{
+		{"super usuario ve el webhook", primitive.NewObjectID(), true, true},
+		{"dueño ve el webhook", idOwner, false, true},
+		{"otro usuario no", primitive.NewObjectID(), false, false},
+		{"anonimo no", primitive.NilObjectID, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			statuses := []primitive.ObjectID{cmm.GenericStatusActive.ID}
+			got, total, err := services.GetConditionsService(10, 1, "", statuses, tt.idUser, tt.isSuperUser)
+			testutil.RequireEmptyError(t, err)
+			if total != 1 || len(got) != 1 || got[0].ID != condition.ID {
+				t.Fatalf("total = %d y condiciones = %d, se esperaba solo %s (filtro por status)", total, len(got), condition.ID.Hex())
+			}
+
+			hasWebhook := !got[0].IDWebhook.IsZero()
+			hasPine := got[0].PineCode != nil
+			if hasWebhook != tt.wantWebhook || hasPine != tt.wantWebhook {
+				t.Errorf("id_webhook = %v y pine_code = %v, se esperaba que vinieran: %v", hasWebhook, hasPine, tt.wantWebhook)
+			}
+		})
+	}
+}

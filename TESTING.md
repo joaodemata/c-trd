@@ -109,7 +109,7 @@ func TestMyCallback(t *testing.T) {
 | `models/` constructors | Yes | Directly |
 | `services/` pure logic (parsers, files) | Yes | Directly, `t.TempDir()` for files |
 | `data_validates/` paths that fail before querying MongoDB (Authorization header without token) | Yes | `httptest.NewRecorder` + `testutil.NextSpy` |
-| `services/` Mongo queries and transactions | Yes (started) | Temporary MongoDB, see below |
+| `services/` Mongo queries and transactions | Yes | Temporary MongoDB, see below |
 | `data_validates/`, `controllers/` against the database | Not yet | Temporary MongoDB, see below |
 
 Mongo queries are not faked with mocks: a mock of the driver proves that the expected query was
@@ -142,9 +142,14 @@ func TestMain(m *testing.M) {
 - **No `t.Parallel()`** in tests that use MongoDB: they share the database.
 - **Data**: insert it with `testutil.InsertDocuments(t, models.XModel, docs...)` and catalogs with
   `testutil.InsertCatalogs(t, cmm.CatalogTypeX, cmm.SomeStatus, ...)`, which uses the same fixed ids
-  as `common/constants.go` and the `scripts/`. Read back with the collection and
-  `testutil.MongoContext(t)`. Indexes from the `scripts/` are not created: a test that depends on one
-  creates it.
+  as `common/constants.go` and the `scripts/`. Read back with `testutil.FindByID[T](t, collection, id)`
+  and `testutil.CountDocuments(t, collection, filter)`, or with the collection and
+  `testutil.MongoContext(t)` for other queries.
+- **Indexes** from the `scripts/` are not created. A test that depends on one (a unique index that
+  makes an insert fail) creates it with `testutil.CreateIndex(t, collection, index)`, which drops it
+  when the test ends so the other tests of the package don't see it.
+- **Rollbacks**: for a service with a transaction, also test the failure path and assert that the
+  writes done before the failing step were undone.
 - **Naming**: the test name ends in `_Mongo` (`TestExpireOpportunitiesService_Mongo`), so
   `go test ./tests/services/ -run _Mongo -v` runs only those.
 - Nothing under `tests/` is compiled into the production binaries.
