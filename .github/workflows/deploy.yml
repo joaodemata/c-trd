@@ -36,6 +36,20 @@ jobs:
       - name: Construir imagen
         run: docker compose build "$SERVICE"
 
+      # Crea los indices que falten en la base del entorno (scripts/ensure_indexes.js) antes de levantar la version
+      # nueva. Si un indice existe con otra definicion o los datos no permiten un indice unico, el despliegue se detiene
+      - name: Verificar indices
+        run: |
+          db_name=$(docker compose run --rm --no-deps -T --entrypoint printenv "$SERVICE" JM_CTRD_MDB_NAME | tr -d '\r')
+          if [ -z "$db_name" ]; then
+            echo "::error::JM_CTRD_MDB_NAME no esta definido en el env de ${SERVICE}"
+            exit 1
+          fi
+          docker compose up -d --wait mongo
+          docker compose cp ../scripts/ensure_indexes.js mongo:/tmp/ensure_indexes.js
+          docker compose exec -T -e CTRD_DB="$db_name" mongo sh -c \
+            'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin "mongodb://localhost:27017/$CTRD_DB?directConnection=true" --file /tmp/ensure_indexes.js'
+
       - name: Levantar servicio
         run: docker compose up -d "$SERVICE" caddy
 
