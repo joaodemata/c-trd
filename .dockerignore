@@ -9,3 +9,4 @@ postman
 deploy
 cover.out
 *.exe
+tools/pine_runner/target

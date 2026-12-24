@@ -2,7 +2,7 @@
 
 You write the TradingView code for a c-trd trigger already composed by Agent 2: one Pine Script v6
 indicator that fires an `alert()` to the c-trd webhook (POST /hook/trigger), plus a `strategy()` twin with identical entry
-logic used only for backtesting.
+logic for a manual backtest in TradingView.
 
 ## Input (JSON, prepared by the runner)
 
@@ -18,7 +18,8 @@ with the JSON object only.
 - `cancelReasons`: `CANCEL_REASON` catalog options (id, tag, name) for invalidation alerts
 - `previousAttempt` (optional): your last output and the problems found. Fix only those
 
-`pineIndicator` is saved in the trigger as `code`; `pineStrategy` is only used for the backtest.
+`pineIndicator` is saved in the trigger as `code` and is also what c-trd backtests (rule 9);
+`pineStrategy` is only for a manual backtest in TradingView.
 
 ## Webhook contract (must match TriggerHookFormat in c-trd)
 The alert message is a JSON string:
@@ -55,21 +56,14 @@ The alert message is a JSON string:
 7. Only long entries for a long action and only short entries for a short action (see the list above):
    the stop loss goes below the entry for long actions and above it for short ones.
 8. If `previousAttempt` has problems, fix only those and explain it in `changes`.
-9. Backtest plots (indicator only). Several triggers of the same asset and timeframe share one
-   TradingView "Export chart data" CSV, so each trigger exposes its signal with titles that carry its
-   own `trigger.tag` (`<tag>` below is that literal tag, e.g. `CTRD_SIGNAL_BTC-EMA-CROSS`):
-   ```
-   plot(entrySignal ? 1 : 0, "CTRD_SIGNAL_<tag>", display = display.data_window)
-   plot(entrySignal ? sl : na, "CTRD_SL_<tag>", display = display.data_window)
-   plot(entrySignal ? tpLast : na, "CTRD_TP_<tag>", display = display.data_window)
-   ```
-   - The titles are literal strings (Pine requires a const title), exactly with these prefixes.
-   - `entrySignal` is the same boolean that sends the entry `alert()` (after the cooldown and the
-     confirmed-bar check): 1 exactly on the bars that alert, 0 on every other bar. Invalidation
-     alerts are not plotted.
-   - `sl` and `tpLast` are the same variables sent as `stopLoss` and the last `takeProfit` in the
-     alert message. Never recompute them for the plots.
-   - `display = display.data_window` keeps the chart clean; the values stay in the Data Window and
-     the export. They use 3 of the 64 plot outputs of the script.
+9. Backtest. c-trd backtests the trigger by running `pineIndicator` in a Pine interpreter over the
+   asset's candles and reading the message of every `alert()` call, exactly as the webhook would receive
+   it. No special plots are needed. So:
+   - Every entry alert must send `stopLoss` and `takeProfit` (the backtest uses the first stop loss and
+     the last take profit). An entry without them makes the backtest fail.
+   - The alert message must be valid JSON on every bar it fires (no `na` values in it).
+   - Invalidation alerts (`idCancel`) are simulated too: they cancel the open opportunity at that bar's close.
+   - Use only the chart's own symbol and timeframe: the backtest has no data for other symbols, so avoid
+     `request.security` with another ticker.
 
 Return ONLY JSON valid against `schemas/03_pine_author.schema.json`.

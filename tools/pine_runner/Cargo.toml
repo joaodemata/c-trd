@@ -1,0 +1,17 @@
+[package]
+name = "pine_runner"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Ejecuta el pine_code de un trigger sobre las velas de un dataset y entrega las alertas por vela (backtester de c-trd)"
+
+# Interprete de Pine (MPL-2.0). Fijado a un commit: la version publicada en crates.io (0.2.6) es anterior al soporte
+# de Pine v6 que usan los triggers. Para actualizar: cambiar rev, compilar y correr las pruebas de tests/backtest
+[dependencies]
+pine-lang = { git = "https://github.com/ferranbt/pinecone", rev = "c8e0a1e87778e75f03e67055aefbf04a3e884f81" }
+pine-core = { git = "https://github.com/ferranbt/pinecone", rev = "c8e0a1e87778e75f03e67055aefbf04a3e884f81" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true

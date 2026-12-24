@@ -9,7 +9,6 @@ import (
 	"c_trd/services"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -1432,14 +1431,14 @@ func BacktestDatasetUploadDataValidate(next http.Handler) http.Handler {
 			return
 		}
 
-		chart, err := backtest.ParseChartCSV(file.Content)
+		bars, err := backtest.ParseChartCSV(file.Content)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, cmm.NewEmptyErrorHandler())
 			return
 		}
 
 		allowSessionGaps := payload.AllowSessionGaps == "true"
-		gaps, err := backtest.ValidateChartTimeframe(chart.Bars, cmm.ParseTimeframeTag(timeframe.Tag), allowSessionGaps)
+		gaps, err := backtest.ValidateChartTimeframe(bars, cmm.ParseTimeframeTag(timeframe.Tag), allowSessionGaps)
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, cmm.NewEmptyErrorHandler())
 			return
@@ -1448,12 +1447,11 @@ func BacktestDatasetUploadDataValidate(next http.Handler) http.Handler {
 		fileData := models.BacktestDatasetFileData{
 			OriginalName:     file.Name,
 			SizeBytes:        int64(len(file.Content)),
-			RowCount:         len(chart.Bars),
-			FirstBarAt:       chart.Bars[0].Time,
-			LastBarAt:        chart.Bars[len(chart.Bars)-1].Time,
+			RowCount:         len(bars),
+			FirstBarAt:       bars[0].Time,
+			LastBarAt:        bars[len(bars)-1].Time,
 			AllowSessionGaps: allowSessionGaps,
 			Gaps:             gaps,
-			SignalTags:       backtest.SignalTags(chart),
 		}
 
 		r = cmm.SetInRequestContext(r, "asset", &asset)
@@ -1464,7 +1462,7 @@ func BacktestDatasetUploadDataValidate(next http.Handler) http.Handler {
 }
 
 // CreateBacktestRunsDataValidate valida que el dataset exista y que cada trigger exista, sea del asset y la temporalidad
-// del dataset, tenga sus columnas en el CSV y sea de compra o venta. Responde todos los problemas juntos. Deja en el
+// del dataset, tenga pine_code (sus señales salen de ejecutarlo) y sea de compra o venta. Responde todos los problemas juntos. Deja en el
 // contexto el dataset y los triggers en el orden enviado
 func CreateBacktestRunsDataValidate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1536,8 +1534,8 @@ func backtestTriggerProblems(idTriggerHex string, trigger models.TriggersModelTy
 	if trigger.IDCandlestickTimeframe != dataset.IDCandlestickTimeframe {
 		problems = append(problems, fmt.Sprintf("%s: el trigger es de velas %s y el dataset de %s", trigger.Tag, trigger.TagCandlestickTimeframe, dataset.TagCandlestickTimeframe))
 	}
-	if !slices.Contains(dataset.SignalTags, strings.ToUpper(trigger.Tag)) {
-		problems = append(problems, fmt.Sprintf("%s: el CSV del dataset no tiene la columna %s%s", trigger.Tag, cmm.BacktestSignalColumnPrefix, trigger.Tag))
+	if trigger.PineCode == nil || strings.TrimSpace(*trigger.PineCode) == "" {
+		problems = append(problems, fmt.Sprintf("%s: el trigger no tiene pine_code, sus señales salen de ejecutarlo", trigger.Tag))
 	}
 	if _, known := cmm.ActionIsLong[trigger.TagAction]; !known {
 		problems = append(problems, fmt.Sprintf("%s: la accion %s no tiene un sentido de compra o venta conocido", trigger.Tag, trigger.TagAction))

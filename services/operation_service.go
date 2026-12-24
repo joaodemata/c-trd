@@ -2158,7 +2158,6 @@ func UpsertBacktestDatasetService(dataset models.BacktestDatasetsModelType) (str
 			"last_bar_at":                dataset.LastBarAt,
 			"allow_session_gaps":         dataset.AllowSessionGaps,
 			"gaps":                       dataset.Gaps,
-			"signal_tags":                dataset.SignalTags,
 			"id_user":                    dataset.IDUser,
 			"id_type_privilege":          dataset.IDTypePrivilege,
 			"tag_type_privilege":         dataset.TagTypePrivilege,

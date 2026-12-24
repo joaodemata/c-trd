@@ -8,7 +8,8 @@ import (
 )
 
 // ComputeMetrics metricas de una variante. Los conteos usan todas las oportunidades y las metricas de resultado solo
-// las operaciones cerradas (TP, SL y EXPIRED): END_OF_DATA no tiene salida y las demas no tuvieron operacion
+// las operaciones cerradas (TP, SL, EXPIRED y CANCELED con la operacion abierta): END_OF_DATA no tiene salida y las
+// demas no tuvieron operacion
 func ComputeMetrics(result SimulationResult) models.BacktestMetrics {
 	metrics := models.BacktestMetrics{Signals: result.Signals, SkippedSignals: result.SkippedSignals}
 
@@ -26,6 +27,9 @@ func ComputeMetrics(result SimulationResult) models.BacktestMetrics {
 			closed = append(closed, trade)
 		case cmm.BacktestExitCanceled:
 			metrics.Canceled++
+			if trade.ExitPrice != nil {
+				closed = append(closed, trade)
+			}
 		case cmm.BacktestExitNotActivated:
 			metrics.NotActivated++
 		case cmm.BacktestExitInvalidEntry:

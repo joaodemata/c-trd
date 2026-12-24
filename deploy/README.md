@@ -427,8 +427,11 @@ Sandbox and prod share the bot, so a user with the same `chat_id` in both receiv
 
 ## Backtesting
 
-The backtester (`cmd/backtester`) simulates triggers over a TradingView "Export chart data" CSV. It is
-built into the API image as `/app/backtester` and runs **inside the API container of each environment**
+The backtester (`cmd/backtester`) simulates triggers over the candles of a TradingView "Export chart
+data" CSV. The signals come from running each trigger's `pine_code` over those candles with
+`/app/pine_runner` (`tools/pine_runner`, a Rust Pine interpreter built in the image, path in
+`JM_CTRD_PINE_RUNNER_BIN`): every `alert()` message is read exactly as the webhook would receive it.
+It is built into the API image as `/app/backtester` and runs **inside the API container of each environment**
 (same env vars, same network to Mongo and the same `backtests-<env>` volume), but as a separate process:
 never inside the HTTP server or the conditions cron. Each run marks stale runs as failed, processes up
 to 10 queued runs (oldest first) and exits.
@@ -439,6 +442,14 @@ to 10 queued runs (oldest first) and exits.
 ```powershell
 $env:JM_CTRD_MDB_USER = "ctrd_dev"
 mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/create_backtest_catalogs.js
+```
+
+**Remove `signal_tags`** (once per environment, after deploying the version where the signals come
+from the Pine code). Dry run first, then with `CTRD_APPLY=1`:
+
+```powershell
+mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/unset_backtest_signal_tags.js
+$env:CTRD_APPLY = "1"; mongosh "..." --file scripts/unset_backtest_signal_tags.js; Remove-Item Env:CTRD_APPLY
 ```
 
 **Cron** (as root, one line per environment in `/etc/cron.d/ctrd-backtester`). `flock` skips a minute
@@ -452,18 +463,22 @@ if the previous run is still working; the container name is `<project>-<service>
 
 **Flow** (super user):
 
-1. Each trigger's Pine indicator plots `CTRD_SIGNAL_<tag>`, `CTRD_SL_<tag>` and `CTRD_TP_<tag>` with
-   `display = display.data_window` (the Pine Author adds them). Put the indicators of every trigger of
-   one asset and timeframe on one chart, load the history and use **Export chart data** with the time
-   format **UNIX timestamp**.
+1. Open the asset's chart in TradingView in the trigger's timeframe, load the history and use **Export
+   chart data** with the time format **UNIX timestamp**. Only `time`, `open`, `high`, `low`, `close` and
+   the optional `Volume` are read; no indicator is needed on the chart, so one export serves every
+   trigger of that asset and timeframe.
 2. Upload it: `POST /operation/backtest/upload_dataset` (multipart: `file`, `idAsset`,
    `idCandlestickTimeframe`, optional `allowSessionGaps=true` for markets with sessions). There is one
    dataset per asset and timeframe; a new upload replaces its file but the old one stays in the volume
    by its SHA-256, so old runs can be repeated.
-3. Queue runs: `POST /operation/backtest/create_runs` with `idDataset`, `idTriggers` (up to 25),
+3. Queue runs: `POST /operation/backtest/create_runs` with `idDataset`, `idTriggers` (up to 25, each with
+   `pine_code`; every entry `alert()` must send `stopLoss` and `takeProfit`, and `idCancel` alerts cancel
+   the simulated opportunity like the live hook),
    `feeBps`, `slippageBps` and `conditionSource` (`AUTO`, `EVALUATIONS_ONLY` or `CURRENT_DATA_ONLY`).
 4. Read them: `GET /list/backtest_runs` (metrics, without trades) and `GET /list/backtest_run?idRun=`
-   (with every trade). `GET /list/backtest_datasets` lists the uploaded datasets.
+   (with every trade). `GET /list/backtest_run_bars?idRun=` returns the candles the run used
+   (`{ bars: [{ time, open, high, low, close, volume }] }`, `time` in UNIX seconds) for the frontend chart.
+   `GET /list/backtest_datasets` lists the uploaded datasets.
 
 ## Troubleshooting
 

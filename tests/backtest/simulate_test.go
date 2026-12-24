@@ -259,6 +259,69 @@ func TestSimulateWithConditions(t *testing.T) {
 	})
 }
 
+// cancelAt agrega alertas de cancelacion (idCancel) en los indices dados
+func cancelAt(signals []backtest.TriggerSignal, indexes ...int) []backtest.TriggerSignal {
+	for _, i := range indexes {
+		signals[i].Cancel = true
+	}
+	return signals
+}
+
+func TestSimulateCancelAlerts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("con la operacion abierta sale al cierre de la vela", func(t *testing.T) {
+		t.Parallel()
+		// Entra a 100 en la vela 1 y la alerta de la vela 2 cierra a 103; la señal de la vela 2 abre otra oportunidad
+		bars := []backtest.Bar{flat(0, 100), ohlc(1, 100, 102, 99, 101), ohlc(2, 101, 104, 100, 103), flat(3, 103), flat(4, 103)}
+		input := simulationInput(bars, cancelAt(signalsAt(5, true, 0, 2), 2), true, 10)
+
+		result, err := backtest.Simulate(input)
+		testutil.RequireEmptyError(t, err)
+		if len(result.Trades) != 2 || result.SkippedSignals != 0 {
+			t.Fatalf("operaciones = %d, omitidas = %d; se esperaban 2 y 0", len(result.Trades), result.SkippedSignals)
+		}
+		trade := result.Trades[0]
+		if trade.ExitReason != cmm.BacktestExitCanceled || !trade.ExitAt.Equal(bars[2].Time) || trade.BarsHeld != 2 {
+			t.Errorf("operacion = %+v, se esperaba CANCELED en la vela 2 con 2 velas", trade)
+		}
+		requireFloat(t, "salida", trade.ExitPrice, 103)
+		requireFloat(t, "R", trade.RMultiple, 0.3)
+	})
+
+	t.Run("si la vela toca un nivel gana el nivel", func(t *testing.T) {
+		t.Parallel()
+		bars := []backtest.Bar{flat(0, 100), flat(1, 100), ohlc(2, 100, 100, 89, 95)}
+		trade := simulateOne(t, simulationInput(bars, cancelAt(signalsAt(3, true, 0), 2), true, 10))
+		if trade.ExitReason != cmm.BacktestExitStopLoss {
+			t.Errorf("operacion = %+v, se esperaba SL", trade)
+		}
+	})
+
+	t.Run("en la vela de la señal no cancela", func(t *testing.T) {
+		t.Parallel()
+		bars := []backtest.Bar{flat(0, 100), ohlc(1, 100, 111, 99, 108)}
+		trade := simulateOne(t, simulationInput(bars, cancelAt(signalsAt(2, true, 0), 0), true, 5))
+		if trade.ExitReason != cmm.BacktestExitTakeProfit {
+			t.Errorf("operacion = %+v, se esperaba TP", trade)
+		}
+	})
+
+	t.Run("en curso termina sin operacion", func(t *testing.T) {
+		t.Parallel()
+		// Las condiciones se cumplirian al cierre de la vela 2, pero la alerta de esa vela llega antes
+		bars := []backtest.Bar{flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 100)}
+		input := simulationInput(bars, cancelAt(signalsAt(4, true, 0), 2), true, 5)
+		input.Variant = cmm.BacktestVariantWithConditions
+		input.CheckConditions = conditionsMetFrom(bars[3].Time)
+
+		trade := simulateOne(t, input)
+		if trade.ExitReason != cmm.BacktestExitCanceled || trade.EntryAt != nil || trade.ExitPrice != nil || !trade.ExitAt.Equal(bars[2].Time) {
+			t.Errorf("operacion = %+v, se esperaba CANCELED sin entrada en la vela 2", trade)
+		}
+	})
+}
+
 func TestSimulateErrors(t *testing.T) {
 	t.Parallel()
 
