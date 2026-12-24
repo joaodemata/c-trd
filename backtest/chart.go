@@ -166,6 +166,15 @@ func parseChartVolume(record []string, index int, line int) (float64, *cmm.Error
 	return volume, cmm.NewEmptyErrorHandler()
 }
 
+// ChartBars velas para el grafico del frontend, en el mismo orden. Nunca nil
+func ChartBars(bars []Bar) []models.BacktestChartBar {
+	chartBars := make([]models.BacktestChartBar, len(bars))
+	for i, bar := range bars {
+		chartBars[i] = models.BacktestChartBar{Time: bar.Time.Unix(), Open: bar.Open, High: bar.High, Low: bar.Low, Close: bar.Close, Volume: bar.Volume}
+	}
+	return chartBars
+}
+
 // ValidateChartTimeframe valida que la distancia entre velas sea la de la temporalidad. Tolera 1 hora en temporalidades
 // de un dia o mas (cambio de horario) y 3 dias en la mensual (meses de 28 a 31 dias). Una distancia mayor es un hueco:
 // sin allowSessionGaps es un error y con allowSessionGaps se retorna en la lista. Si mas de la mitad de las distancias

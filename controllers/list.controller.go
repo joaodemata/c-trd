@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"c_trd/backtest"
 	cmm "c_trd/common"
 	fv "c_trd/format_validates"
 	"c_trd/models"
@@ -571,6 +572,34 @@ func GetBacktestRunController() http.HandlerFunc {
 		}
 
 		res.Send(http.StatusOK, "SUCCESS", "Corrida de backtest.", "CLIS015", run)
+	}
+}
+
+// GetBacktestRunBarsController velas del CSV que uso la corrida (el archivo copiado al encolar), para dibujar sus
+// operaciones en el grafico del frontend
+func GetBacktestRunBarsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		run, err := cmm.GetFromRequestContext[*models.BacktestRunsModelType](r, "backtestRun")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE040", nil, err)
+			return
+		}
+
+		content, err := services.ReadBacktestDatasetFileService(run.DatasetSha256)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		bars, err := backtest.ParseChartCSV(content)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Velas de la corrida de backtest.", "CLIS024", map[string]any{"bars": backtest.ChartBars(bars)})
 	}
 }
 

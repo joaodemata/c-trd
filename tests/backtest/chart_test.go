@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"c_trd/backtest"
+	"c_trd/models"
 	"c_trd/tests/testutil"
 )
 
@@ -160,4 +161,24 @@ func TestValidateSignalLevels(t *testing.T) {
 	testutil.RequireTrackingCode(t, backtest.ValidateSignalLevels(bars, short, true), "BTCHRE017")
 	testutil.RequireTrackingCode(t, backtest.ValidateSignalLevels(bars, long, false), "BTCHRE017")
 	testutil.RequireTrackingCode(t, backtest.ValidateSignalLevels(bars, long[:1], true), "BTCHRE016")
+}
+
+func TestChartBars(t *testing.T) {
+	t.Parallel()
+
+	bars, err := backtest.ParseChartCSV([]byte(chartCSV))
+	testutil.RequireEmptyError(t, err)
+
+	chartBars := backtest.ChartBars(bars)
+	if len(chartBars) != 3 {
+		t.Fatalf("velas = %d, se esperaban 3", len(chartBars))
+	}
+	want := models.BacktestChartBar{Time: 1700014400, Open: 102, High: 108, Low: 101, Close: 107, Volume: 1200.5}
+	if chartBars[1] != want {
+		t.Errorf("vela 1 = %+v, se esperaba %+v", chartBars[1], want)
+	}
+
+	if empty := backtest.ChartBars(nil); empty == nil || len(empty) != 0 {
+		t.Errorf("sin velas = %#v, se esperaba [] (el JSON no debe ser null)", empty)
+	}
 }

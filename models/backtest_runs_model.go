@@ -66,6 +66,17 @@ type BacktestTrade struct {
 	Conditions []BacktestConditionState `bson:"conditions" json:"conditions"`
 }
 
+// BacktestChartBar vela del dataset de una corrida para el grafico del frontend (GET /list/backtest_run_bars). Time es
+// la apertura en segundos UNIX (UTC), el formato de las librerias de graficos
+type BacktestChartBar struct {
+	Time   int64   `json:"time"`
+	Open   float64 `json:"open"`
+	High   float64 `json:"high"`
+	Low    float64 `json:"low"`
+	Close  float64 `json:"close"`
+	Volume float64 `json:"volume"`
+}
+
 // BacktestMetrics metricas de una variante. Las de resultado solo usan las operaciones cerradas (TP, SL y EXPIRED);
 // son null si no hay ninguna
 type BacktestMetrics struct {

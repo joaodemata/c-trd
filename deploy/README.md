@@ -476,7 +476,9 @@ if the previous run is still working; the container name is `<project>-<service>
    the simulated opportunity like the live hook),
    `feeBps`, `slippageBps` and `conditionSource` (`AUTO`, `EVALUATIONS_ONLY` or `CURRENT_DATA_ONLY`).
 4. Read them: `GET /list/backtest_runs` (metrics, without trades) and `GET /list/backtest_run?idRun=`
-   (with every trade). `GET /list/backtest_datasets` lists the uploaded datasets.
+   (with every trade). `GET /list/backtest_run_bars?idRun=` returns the candles the run used
+   (`{ bars: [{ time, open, high, low, close, volume }] }`, `time` in UNIX seconds) for the frontend chart.
+   `GET /list/backtest_datasets` lists the uploaded datasets.
 
 ## Troubleshooting
 
