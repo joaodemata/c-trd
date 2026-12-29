@@ -20,8 +20,8 @@ object only.
   - `withConditions`: the opportunity only becomes a trade once all the conditions are met, as live
   - `conditions`: per condition, how many states came from stored evaluations (`coveragePctEvaluations`),
     from the provider's current (revised) history (`coveragePctCurrentData`) or were unknown
-    (`coveragePctUnknown`, counted as not met). Low evaluations coverage means `withConditions` partly
-    relies on revised data: treat it as less reliable
+    (`coveragePctUnknown`, counted as not met). c-trd has little stored history of its conditions, so
+    low coverage is normal and `withConditions` is only indicative (see "Conditions" below)
   Each variant has: `signals`, `skippedSignals` (an opportunity was already open), `tradeCount` (closed
   trades: TP, SL, EXPIRED and CANCELED with an open trade), `wins`, `losses`, `takeProfits`, `stopLosses`,
   `expired`, `canceled`, `notActivated` (conditions never met before expiring), `invalidEntries`,
@@ -37,6 +37,36 @@ object only.
 - `reworks`: corrections already made for this thesis (`done`) and the limit (`max`)
 - `previousAttempt` (optional): your last output and the problems found. Fix them
 
+## Conditions
+The conditions matter, but judge them by their economic logic, not by the missing data. c-trd does not
+have enough stored history of its conditions yet: many states are unknown or rebuilt from revised data, so
+`withConditions`, `notActivated` and the coverage are only indicative.
+- The edge is measured on `triggerOnly`, `metrics` and `gates`.
+- Low coverage, unknown states, many `notActivated` or few `withConditions` trades are NOT, by themselves,
+  a reason to reject, to ask for changes or to lower the score. Mention them as a `NEUTRAL` reason so the
+  super user can weigh them in the review.
+- Reject or ask for changes because of a condition only for an economic reason you can explain: it
+  contradicts the thesis's own logic, it is redundant with another condition or with the Pine signal, it
+  has no plausible causal link with the asset, or its threshold makes no economic sense. Say that reason
+  in the `comment`; do not quote the missing data as the reason.
+- Whether a condition fits depends on the kind of action and its horizon, not only on its direction:
+  - Accumulation over a long horizon (e.g. `ACCUMULATION`, `DCA`, or a thesis that buys over months):
+    contrarian contexts are valid and often the best ones (a liquidity squeeze or extreme fear to
+    accumulate risk assets).
+  - A tactical, short-term entry (a trade that must work within `maxCandlestickQty` candles): it needs
+    the context and the trend on its side. A long in a downtrend because the price touches the EMA 50
+    makes little sense (in a downtrend that EMA is resistance); the same holds mirrored for shorts.
+  Read the thesis (horizon, setup), the action, `maxCandlestickQty` and the composer's `directionCheck`
+  and `rationale`: object only when the condition or the setup does not fit the mechanism and horizon
+  the thesis describes.
+- `withConditions` clearly worse than `triggerOnly` may support an economic objection to a condition,
+  but only when its coverage comes mostly from stored evaluations (`coveragePctEvaluations`).
+- The missing data does not help a trigger either. A `withConditions` better than `triggerOnly` is not
+  credited (no higher score, no approval because of it) unless its coverage comes mostly from stored
+  evaluations: rebuilt states use the current, revised data and can look into the future. The Pine
+  signal must have an edge on its own; if the edge only appears in `withConditions` with low
+  evaluations coverage, reject, or ask the `PINE_AUTHOR` to build that edge into the signal.
+
 ## Rules
 1. If any gate failed you cannot approve: use `REJECTED`, or `CHANGES_REQUESTED` if a concrete change
    could make it pass. The backend turns into `REJECTED` any `APPROVED` with a failed gate or a score
@@ -46,13 +76,13 @@ object only.
    - most of the profit coming from a few trades (`topTradesProfitPct`)
    - many `expired` trades compared to `tradeCount` (the move does not happen inside
      `maxCandlestickQty`)
-   - `withConditions` with many `notActivated` or almost no trades (the conditions are too restrictive
-     or rarely true together), or worse than `triggerOnly` (the conditions remove the good trades)
-   - conditions that contradict the action or are redundant
+   - a condition without economic logic for the thesis, as described in "Conditions"
 3. `CHANGES_REQUESTED` only when the idea is sound and a concrete change exists. Say which agent must
    act (`targetAgent`) and exactly what to change, quoting the metric that motivates it:
-   - `CONDITION_DESIGNER`: a condition that does not exist yet must be created
-   - `TRIGGER_COMPOSER`: add or remove existing conditions, change the timeframe or `maxCandlestickQty`
+   - `CONDITION_DESIGNER`: a condition that does not exist yet must be created, because the thesis needs
+     it economically (not to replace one that only lacks data)
+   - `TRIGGER_COMPOSER`: add or remove existing conditions for an economic reason, change the timeframe
+     or `maxCandlestickQty`
    - `PINE_AUTHOR`: entry, stop loss, take profit or cooldown logic in the Pine
    With `reworks.done` already at `reworks.max`, decide between `APPROVED` and `REJECTED`.
 4. `REJECTED` when there is no edge (e.g. `averageR` at or below 0 with enough trades) or the idea
