@@ -88,9 +88,23 @@ func CreateTriggerController() http.HandlerFunc {
 			return
 		}
 
+		// El trigger de un agente espera al Financial Judge: su backtest se encola si ya existe el dataset de su asset y
+		// temporalidad. Si falla el trigger ya esta creado; la corrida se encola al volver a subir el dataset
+		var idBacktestRun *string
+		if trigger.TagStatus == cmm.GenericStatusPendingFinancialAgent.Tag {
+			idRun, err := services.QueueAgentTriggerBacktestService(trigger, authSession.RecordOwnerData)
+			if !err.IsEmtpy() {
+				log.Printf("[BACKTEST] No se pudo encolar el backtest del trigger %s: %s (%s)", trigger.Tag, err.Message, err.TrackingCode)
+			}
+			if idRun != "" {
+				idBacktestRun = &idRun
+			}
+		}
+
 		data := map[string]any{
-			"idTrigger": idTrigger,
-			"idWebhook": trigger.IDWebhook.Hex(),
+			"idTrigger":     idTrigger,
+			"idWebhook":     trigger.IDWebhook.Hex(),
+			"idBacktestRun": idBacktestRun,
 		}
 
 		res.Send(http.StatusCreated, "SUCCESS", "Trigger creado exitosamente", "COPR003", data)
@@ -1183,13 +1197,27 @@ func BacktestDatasetUploadController() http.HandlerFunc {
 			return
 		}
 
+		idSavedDataset, err := cmm.ParseHexToObjectId(idDataset)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		// Los triggers de los agentes que esperan al Financial Judge con este asset y temporalidad y sin backtest. Si
+		// falla el dataset ya esta guardado: se responde sin corridas y se puede volver a subir
+		idRuns, err := services.QueuePendingAgentBacktestsService(idSavedDataset, authSession.RecordOwnerData)
+		if !err.IsEmtpy() {
+			log.Printf("[BACKTEST] No se pudieron encolar los backtests pendientes del dataset %s: %s (%s)", idDataset, err.Message, err.TrackingCode)
+		}
+
 		data := map[string]any{
-			"idDataset":  idDataset,
-			"fileSha256": fileSha256,
-			"rowCount":   dataset.RowCount,
-			"firstBarAt": dataset.FirstBarAt,
-			"lastBarAt":  dataset.LastBarAt,
-			"gaps":       dataset.Gaps,
+			"idDataset":       idDataset,
+			"fileSha256":      fileSha256,
+			"rowCount":        dataset.RowCount,
+			"firstBarAt":      dataset.FirstBarAt,
+			"lastBarAt":       dataset.LastBarAt,
+			"gaps":            dataset.Gaps,
+			"queuedAgentRuns": idRuns,
 		}
 
 		res.Send(http.StatusCreated, "SUCCESS", "Dataset de backtest guardado", "COPR018", data)
@@ -1245,5 +1273,27 @@ func CreateBacktestRunsController() http.HandlerFunc {
 		}
 
 		res.Send(http.StatusCreated, "SUCCESS", "Corridas de backtest en cola", "COPR019", map[string]any{"idRuns": idRuns})
+	}
+}
+
+// JudgeAgentTriggerController guarda el veredicto del Financial Judge (ya validado) sobre un trigger que espera al
+// agente financiero
+func JudgeAgentTriggerController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		judgement, err := cmm.GetFromRequestContext[*services.AgentTriggerJudgement](r, "judgement")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.JudgeAgentTriggerService(*judgement, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Veredicto del agente financiero guardado", "COPR028", map[string]any{"idTrigger": judgement.IDTrigger.Hex(), "decision": judgement.Decision})
 	}
 }

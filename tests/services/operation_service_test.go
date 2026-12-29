@@ -1,6 +1,7 @@
 package services_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1375,6 +1376,9 @@ func TestReviewTriggerService_Mongo(t *testing.T) {
 	}{
 		{"aprobado aprueba sus condiciones pendientes", cmm.GenericStatusPendingForApprove, true, cmm.GenericStatusActive, cmm.GenericStatusInactive, ""},
 		{"rechazado no toca sus condiciones", cmm.GenericStatusPendingForApprove, false, cmm.GenericStatusNotApproved, cmm.GenericStatusPendingForApprove, ""},
+		// El super usuario puede revisarlo antes del veredicto del Financial Judge
+		{"aprobado antes del agente financiero", cmm.GenericStatusPendingFinancialAgent, true, cmm.GenericStatusActive, cmm.GenericStatusInactive, ""},
+		{"rechazado antes del agente financiero", cmm.GenericStatusPendingFinancialAgent, false, cmm.GenericStatusNotApproved, cmm.GenericStatusPendingForApprove, ""},
 		{"ya revisado", cmm.GenericStatusActive, true, cmm.GenericStatusActive, cmm.GenericStatusPendingForApprove, "SOPRE070"},
 	}
 	for _, tt := range tests {
@@ -1833,6 +1837,295 @@ func TestDeletePortfolioTransactionService_Mongo(t *testing.T) {
 		}
 		if got := portfolioQuantities(t, idPortfolio)[idAsset]; got != 1 {
 			t.Errorf("cantidad = %v, se esperaba 1", got)
+		}
+	})
+}
+
+// agentBacktestFixture dataset y trigger de agente del mismo asset y temporalidad, listos para encolar
+func agentBacktestFixture() (models.BacktestDatasetsModelType, models.TriggersModelType) {
+	idAsset := primitive.NewObjectID()
+	idTimeframe := primitive.NewObjectID()
+	dataset := models.BacktestDatasetsModelType{
+		ID: primitive.NewObjectID(), IDAsset: idAsset, TagAsset: "BTC", IDCandlestickTimeframe: idTimeframe,
+		TagCandlestickTimeframe: "1-DAY", FileSha256: "sha-actual",
+	}
+	code := "//@version=6\nindicator(\"x\")"
+	trigger := models.TriggersModelType{
+		ID: primitive.NewObjectID(), Tag: "BTC-AGENTE", IDAsset: idAsset, TagAsset: "BTC", IDCandlestickTimeframe: idTimeframe,
+		TagCandlestickTimeframe: "1-DAY", TagAction: cmm.ActionTagBuy, MaxCandlestickQty: 5, PineCode: &code,
+		IDStatus: cmm.GenericStatusPendingFinancialAgent.ID, TagStatus: cmm.GenericStatusPendingFinancialAgent.Tag,
+	}
+	return dataset, trigger
+}
+
+// backtestRunOf corrida del trigger con el status y el archivo dados
+func backtestRunOf(trigger models.TriggersModelType, status cmm.CatalogStatus, datasetSha256 string) models.BacktestRunsModelType {
+	return models.BacktestRunsModelType{
+		ID: primitive.NewObjectID(), IDTrigger: trigger.ID, TagStatus: status.Tag, DatasetSha256: datasetSha256,
+		Conditions: []models.BacktestRunCondition{}, Trades: []models.BacktestTrade{},
+	}
+}
+
+func TestQueueAgentTriggerBacktestService_Mongo(t *testing.T) {
+	owner := models.RecordOwnerData{IDUser: primitive.NewObjectID(), TagTypePrivilege: cmm.UserPrivilegeAgent.Tag}
+
+	t.Run("con dataset encola la corrida", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		dataset, trigger := agentBacktestFixture()
+		testutil.InsertDocuments(t, models.BacktestDatasetsModel, dataset)
+
+		idRun, err := services.QueueAgentTriggerBacktestService(trigger, owner)
+		testutil.RequireEmptyError(t, err)
+		idRunObject, errParse := cmm.ParseHexToObjectId(idRun)
+		testutil.RequireEmptyError(t, errParse)
+
+		run := testutil.FindByID[models.BacktestRunsModelType](t, models.BacktestRunsModel, idRunObject)
+		if run.IDTrigger != trigger.ID || run.IDDataset != dataset.ID || run.DatasetSha256 != "sha-actual" || run.TagStatus != cmm.BacktestRunStatusQueued.Tag {
+			t.Errorf("corrida = trigger %s dataset %s sha %s status %s", run.IDTrigger.Hex(), run.IDDataset.Hex(), run.DatasetSha256, run.TagStatus)
+		}
+		if run.Settings != models.AgentBacktestSettings() || run.IDUser != owner.IDUser {
+			t.Errorf("settings = %+v y dueño = %s, se esperaban los del agente", run.Settings, run.IDUser.Hex())
+		}
+	})
+
+	t.Run("sin dataset no encola", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		_, trigger := agentBacktestFixture()
+
+		idRun, err := services.QueueAgentTriggerBacktestService(trigger, owner)
+		testutil.RequireEmptyError(t, err)
+		if idRun != "" || testutil.CountDocuments(t, models.BacktestRunsModel, bson.M{}) != 0 {
+			t.Errorf("idRun = %q, no se esperaba corrida", idRun)
+		}
+	})
+
+	t.Run("sin pine_code no encola", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		dataset, trigger := agentBacktestFixture()
+		trigger.PineCode = nil
+		testutil.InsertDocuments(t, models.BacktestDatasetsModel, dataset)
+
+		idRun, err := services.QueueAgentTriggerBacktestService(trigger, owner)
+		testutil.RequireEmptyError(t, err)
+		if idRun != "" || testutil.CountDocuments(t, models.BacktestRunsModel, bson.M{}) != 0 {
+			t.Errorf("idRun = %q, no se esperaba corrida", idRun)
+		}
+	})
+}
+
+func TestQueuePendingAgentBacktestsService_Mongo(t *testing.T) {
+	owner := models.RecordOwnerData{IDUser: primitive.NewObjectID(), TagTypePrivilege: cmm.UserPrivilegeSuperUser.Tag}
+
+	t.Run("encola solo los triggers sin corrida que sirva", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		dataset, awaiting := agentBacktestFixture()
+
+		// Mismo asset y temporalidad pero con una corrida que sirve o en otro status
+		queued, successSameFile, successOldFile, failed, approved, otherTimeframe := awaiting, awaiting, awaiting, awaiting, awaiting, awaiting
+		for i, trigger := range []*models.TriggersModelType{&queued, &successSameFile, &successOldFile, &failed, &approved, &otherTimeframe} {
+			trigger.ID = primitive.NewObjectID()
+			trigger.Tag = fmt.Sprintf("BTC-AGENTE-%d", i)
+		}
+		approved.TagStatus = cmm.GenericStatusPendingForApprove.Tag
+		otherTimeframe.IDCandlestickTimeframe = primitive.NewObjectID()
+
+		testutil.InsertDocuments(t, models.BacktestDatasetsModel, dataset)
+		testutil.InsertDocuments(t, models.TriggersModel, awaiting, queued, successSameFile, successOldFile, failed, approved, otherTimeframe)
+		testutil.InsertDocuments(t, models.BacktestRunsModel,
+			backtestRunOf(queued, cmm.BacktestRunStatusQueued, "sha-viejo"),
+			backtestRunOf(successSameFile, cmm.BacktestRunStatusSuccess, "sha-actual"),
+			backtestRunOf(successOldFile, cmm.BacktestRunStatusSuccess, "sha-viejo"),
+			backtestRunOf(failed, cmm.BacktestRunStatusFailed, "sha-actual"),
+		)
+
+		idRuns, err := services.QueuePendingAgentBacktestsService(dataset.ID, owner)
+		testutil.RequireEmptyError(t, err)
+
+		// El que espera, el de una corrida exitosa sobre otro archivo y el de una corrida fallida
+		want := map[primitive.ObjectID]bool{awaiting.ID: true, successOldFile.ID: true, failed.ID: true}
+		if len(idRuns) != len(want) {
+			t.Fatalf("corridas encoladas = %d, se esperaban %d", len(idRuns), len(want))
+		}
+		for _, idRun := range idRuns {
+			idRunObject, errParse := cmm.ParseHexToObjectId(idRun)
+			testutil.RequireEmptyError(t, errParse)
+			run := testutil.FindByID[models.BacktestRunsModelType](t, models.BacktestRunsModel, idRunObject)
+			if !want[run.IDTrigger] || run.DatasetSha256 != "sha-actual" || run.TagStatus != cmm.BacktestRunStatusQueued.Tag {
+				t.Errorf("corrida inesperada: trigger %s sha %s status %s", run.TagTrigger, run.DatasetSha256, run.TagStatus)
+			}
+		}
+	})
+
+	t.Run("sin triggers esperando no encola", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		dataset, _ := agentBacktestFixture()
+		testutil.InsertDocuments(t, models.BacktestDatasetsModel, dataset)
+
+		idRuns, err := services.QueuePendingAgentBacktestsService(dataset.ID, owner)
+		testutil.RequireEmptyError(t, err)
+		if len(idRuns) != 0 {
+			t.Errorf("corridas = %v, no se esperaba ninguna", idRuns)
+		}
+	})
+
+	t.Run("dataset inexistente", func(t *testing.T) {
+		testutil.RequireMongo(t)
+
+		_, err := services.QueuePendingAgentBacktestsService(primitive.NewObjectID(), owner)
+		testutil.RequireTrackingCode(t, err, "SOPRE150")
+	})
+}
+
+func TestJudgeAgentTriggerService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 29, 21, 0, 0, 0, time.UTC)
+	step := models.AgentRunStep{Agent: "FINANCIAL_JUDGE", Attempt: 1, Output: map[string]any{"decision": "x"}, Problems: []string{}, CreatedAt: now}
+
+	// setup trigger que espera al agente financiero con la corrida que lo creo
+	setup := func(t *testing.T, status cmm.CatalogStatus) (primitive.ObjectID, models.AgentRunsModelType) {
+		t.Helper()
+		testutil.RequireMongo(t)
+		idTrigger := primitive.NewObjectID()
+		testutil.InsertDocuments(t, models.TriggersModel, mongoTrigger(idTrigger, "BTC-AGENTE", status, nil, false))
+		existing := primitive.NewObjectID()
+		run := models.AgentRunsModelType{
+			ID: primitive.NewObjectID(), IDTrigger: &idTrigger, IDConditions: []primitive.ObjectID{existing},
+			Steps: []models.AgentRunStep{{Agent: "TRIGGER_COMPOSER", Attempt: 1, Output: map[string]any{}, Problems: []string{}}}, Reviews: []models.AgentRunReview{},
+		}
+		testutil.InsertDocuments(t, models.AgentRunsModel, run)
+		return idTrigger, run
+	}
+
+	t.Run("aprobado pasa a la revision del super usuario", func(t *testing.T) {
+		idTrigger, run := setup(t, cmm.GenericStatusPendingFinancialAgent)
+
+		err := services.JudgeAgentTriggerService(services.AgentTriggerJudgement{IDRun: run.ID, IDTrigger: idTrigger, Decision: cmm.AgentJudgeDecisionApproved, Steps: []models.AgentRunStep{step}}, now)
+		testutil.RequireEmptyError(t, err)
+
+		requireTriggerStatus(t, idTrigger, cmm.GenericStatusPendingForApprove, false)
+		saved := testutil.FindByID[models.AgentRunsModelType](t, models.AgentRunsModel, run.ID)
+		if len(saved.Steps) != 2 || saved.Steps[1].Agent != "FINANCIAL_JUDGE" || len(saved.Reviews) != 0 || *saved.IDTrigger != idTrigger {
+			t.Errorf("corrida = pasos %d, revisiones %d, trigger %s", len(saved.Steps), len(saved.Reviews), saved.IDTrigger.Hex())
+		}
+	})
+
+	t.Run("rechazado queda no aprobado con la revision", func(t *testing.T) {
+		idTrigger, run := setup(t, cmm.GenericStatusPendingFinancialAgent)
+		review := models.AgentRunReview{Entity: "TRIGGER", IDEntity: idTrigger, Decision: "REJECT", Comment: "Financial Judge (REJECTED): sin edge", ReviewedAt: now}
+
+		err := services.JudgeAgentTriggerService(services.AgentTriggerJudgement{IDRun: run.ID, IDTrigger: idTrigger, Decision: cmm.AgentJudgeDecisionRejected, Steps: []models.AgentRunStep{step}, Review: &review}, now)
+		testutil.RequireEmptyError(t, err)
+
+		requireTriggerStatus(t, idTrigger, cmm.GenericStatusNotApproved, false)
+		requireRunReviews(t, run.ID, idTrigger)
+	})
+
+	t.Run("cambios pedidos apuntan la corrida al trigger corregido", func(t *testing.T) {
+		idTrigger, run := setup(t, cmm.GenericStatusPendingFinancialAgent)
+		idNewTrigger := primitive.NewObjectID()
+		newCondition := primitive.NewObjectID()
+		review := models.AgentRunReview{Entity: "TRIGGER", IDEntity: idTrigger, Decision: "REJECT", Comment: "Financial Judge (CHANGES_REQUESTED): stop", ReviewedAt: now}
+		rework := models.AgentRunStep{Agent: "PINE_AUTHOR", Attempt: 2, Output: map[string]any{}, Problems: []string{}, CreatedAt: now}
+
+		err := services.JudgeAgentTriggerService(services.AgentTriggerJudgement{
+			IDRun: run.ID, IDTrigger: idTrigger, Decision: cmm.AgentJudgeDecisionChangesRequested, Steps: []models.AgentRunStep{step, rework},
+			Review: &review, IDNewTrigger: &idNewTrigger, IDConditions: []primitive.ObjectID{newCondition, run.IDConditions[0]},
+		}, now)
+		testutil.RequireEmptyError(t, err)
+
+		requireTriggerStatus(t, idTrigger, cmm.GenericStatusNotApproved, false)
+		saved := testutil.FindByID[models.AgentRunsModelType](t, models.AgentRunsModel, run.ID)
+		if saved.IDTrigger == nil || *saved.IDTrigger != idNewTrigger {
+			t.Errorf("id_trigger = %v, se esperaba el trigger corregido", saved.IDTrigger)
+		}
+		if len(saved.Steps) != 3 || len(saved.Reviews) != 1 {
+			t.Errorf("pasos = %d y revisiones = %d, se esperaban 3 y 1", len(saved.Steps), len(saved.Reviews))
+		}
+		// Sin duplicar la condicion que ya estaba
+		if len(saved.IDConditions) != 2 || !slices.Contains(saved.IDConditions, newCondition) {
+			t.Errorf("condiciones = %v", saved.IDConditions)
+		}
+	})
+
+	t.Run("revisado antes por el super usuario", func(t *testing.T) {
+		idTrigger, run := setup(t, cmm.GenericStatusActive)
+
+		err := services.JudgeAgentTriggerService(services.AgentTriggerJudgement{IDRun: run.ID, IDTrigger: idTrigger, Decision: cmm.AgentJudgeDecisionApproved, Steps: []models.AgentRunStep{step}}, now)
+		testutil.RequireTrackingCode(t, err, "SOPRE153")
+		requireTriggerStatus(t, idTrigger, cmm.GenericStatusActive, false)
+		if saved := testutil.FindByID[models.AgentRunsModelType](t, models.AgentRunsModel, run.ID); len(saved.Steps) != 1 {
+			t.Errorf("pasos = %d, la corrida no debia cambiar", len(saved.Steps))
+		}
+	})
+
+	t.Run("la corrida ya no apunta al trigger hace rollback", func(t *testing.T) {
+		idTrigger, _ := setup(t, cmm.GenericStatusPendingFinancialAgent)
+
+		err := services.JudgeAgentTriggerService(services.AgentTriggerJudgement{IDRun: primitive.NewObjectID(), IDTrigger: idTrigger, Decision: cmm.AgentJudgeDecisionApproved, Steps: []models.AgentRunStep{step}}, now)
+		testutil.RequireTrackingCode(t, err, "SOPRE155")
+		requireTriggerStatus(t, idTrigger, cmm.GenericStatusPendingFinancialAgent, false)
+	})
+}
+
+func TestJudgeQueueServices_Mongo(t *testing.T) {
+	t.Run("triggers que esperan al agente financiero, los mas antiguos primero", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		older, newer, approved, deleted := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+		documents := []any{}
+		for _, doc := range []struct {
+			id      primitive.ObjectID
+			status  cmm.CatalogStatus
+			deleted bool
+			day     int
+		}{{newer, cmm.GenericStatusPendingFinancialAgent, false, 3}, {older, cmm.GenericStatusPendingFinancialAgent, false, 1}, {approved, cmm.GenericStatusPendingForApprove, false, 2}, {deleted, cmm.GenericStatusPendingFinancialAgent, true, 0}} {
+			trigger := mongoTrigger(doc.id, "T-"+doc.id.Hex(), doc.status, nil, doc.deleted)
+			trigger["created_date"] = time.Date(2026, 12, doc.day+1, 0, 0, 0, 0, time.UTC)
+			documents = append(documents, trigger)
+		}
+		testutil.InsertDocuments(t, models.TriggersModel, documents...)
+
+		triggers, err := services.GetPendingFinancialAgentTriggersService(10)
+		testutil.RequireEmptyError(t, err)
+		if len(triggers) != 2 || triggers[0].ID != older || triggers[1].ID != newer {
+			t.Errorf("triggers = %v, se esperaban el mas antiguo y el nuevo", triggers)
+		}
+
+		limited, err := services.GetPendingFinancialAgentTriggersService(1)
+		testutil.RequireEmptyError(t, err)
+		if len(limited) != 1 || limited[0].ID != older {
+			t.Errorf("con limite 1 = %v", limited)
+		}
+	})
+
+	t.Run("corrida y ultimo backtest del trigger", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		idTrigger := primitive.NewObjectID()
+		run := models.AgentRunsModelType{ID: primitive.NewObjectID(), IDTrigger: &idTrigger, Steps: []models.AgentRunStep{}, Reviews: []models.AgentRunReview{}}
+		testutil.InsertDocuments(t, models.AgentRunsModel, run)
+		trigger := models.TriggersModelType{ID: idTrigger}
+		oldRun := backtestRunOf(trigger, cmm.BacktestRunStatusFailed, "a")
+		oldRun.CreatedDate = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		latest := backtestRunOf(trigger, cmm.BacktestRunStatusSuccess, "b")
+		latest.CreatedDate = time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+		latest.Trades = []models.BacktestTrade{{Variant: cmm.BacktestVariantTriggerOnly, ExitReason: cmm.BacktestExitTakeProfit}}
+		testutil.InsertDocuments(t, models.BacktestRunsModel, latest, oldRun)
+
+		gotRun, err := services.GetAgentRunByTriggerService(idTrigger)
+		testutil.RequireEmptyError(t, err)
+		if gotRun.ID != run.ID {
+			t.Errorf("corrida = %s, se esperaba %s", gotRun.ID.Hex(), run.ID.Hex())
+		}
+		gotBacktest, err := services.GetLatestBacktestRunByTriggerService(idTrigger)
+		testutil.RequireEmptyError(t, err)
+		if gotBacktest.ID != latest.ID || len(gotBacktest.Trades) != 1 {
+			t.Errorf("backtest = %s con %d operaciones, se esperaba el ultimo con sus operaciones", gotBacktest.ID.Hex(), len(gotBacktest.Trades))
+		}
+
+		missingRun, err := services.GetAgentRunByTriggerService(primitive.NewObjectID())
+		testutil.RequireEmptyError(t, err)
+		missingBacktest, err := services.GetLatestBacktestRunByTriggerService(primitive.NewObjectID())
+		testutil.RequireEmptyError(t, err)
+		if !missingRun.ID.IsZero() || !missingBacktest.ID.IsZero() {
+			t.Error("se esperaban vacios para un trigger sin corrida ni backtest")
 		}
 	})
 }

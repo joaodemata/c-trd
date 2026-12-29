@@ -64,7 +64,7 @@ func TestDecodeAgentOutput(t *testing.T) {
 func TestLoadPromptIncludesSchema(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{agents.PromptConditionDesigner, agents.PromptTriggerComposer, agents.PromptPineAuthor, agents.PromptPineConditionAuthor} {
+	for _, name := range []string{agents.PromptConditionDesigner, agents.PromptTriggerComposer, agents.PromptPineAuthor, agents.PromptPineConditionAuthor, agents.PromptFinancialJudge} {
 		prompt, err := agents.LoadPrompt(name)
 		testutil.RequireEmptyError(t, err)
 		if !strings.Contains(prompt, "## JSON schema of your answer") || !strings.Contains(prompt, `"$schema"`) {

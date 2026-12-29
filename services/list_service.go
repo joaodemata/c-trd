@@ -798,7 +798,7 @@ func GetTriggersService(Limit int, Page int, Search string, StartDate time.Time,
 		filter["logical_delete"] = false
 		filter["tag_status"] = cmm.GenericStatusActive.Tag
 		// Los eliminados tambien, para poder revivirlos
-		if TagStatus == cmm.GenericStatusPendingForApprove.Tag || TagStatus == cmm.GenericStatusNotApproved.Tag || TagStatus == cmm.GenericStatusDead.Tag {
+		if models.IsTriggerPendingReview(TagStatus) || TagStatus == cmm.GenericStatusNotApproved.Tag || TagStatus == cmm.GenericStatusDead.Tag {
 			filter["tag_status"] = TagStatus
 		}
 	} else if TagStatus != "" {
@@ -1770,7 +1770,10 @@ func GetBacktestDatasetsService(Limit int, Page int, Search string, IdAsset prim
 	opts := options.Find().
 		SetSkip(int64((Page - 1) * Limit)).
 		SetLimit(int64(Limit)).
-		SetSort(bson.D{{Key: "last_updated_at", Value: -1}, {Key: "_id", Value: -1}})
+		SetSort(bson.D{{Key: "last_updated_at", Value: -1}, {Key: "_id", Value: -1}}).
+		// Sin los huecos: en mercados con sesiones hay uno por noche/fin de semana (miles por dataset) y hacian lento el
+		// listado. El listado los devuelve vacios
+		SetProjection(bson.M{"gaps": 0})
 
 	cursor, err := models.BacktestDatasetsModel.Find(ctx, filter, opts)
 	if err != nil {
@@ -1780,6 +1783,9 @@ func GetBacktestDatasetsService(Limit int, Page int, Search string, IdAsset prim
 
 	if err = cursor.All(ctx, &result); err != nil {
 		return result, 0, cmm.NewErrorHandler(err, "Error decodificando los datasets", cmm.LevelDatabase, "SLISE065")
+	}
+	for i := range result {
+		result[i].Gaps = []models.BacktestGap{}
 	}
 
 	return result, totalDocs, cmm.NewEmptyErrorHandler()
@@ -1860,6 +1866,144 @@ func GetBacktestRunService(idRun primitive.ObjectID) (models.BacktestRunsModelTy
 		}
 
 		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE069")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetBacktestDatasetByAssetTimeframeService dataset vivo del asset y la temporalidad (hay uno solo), vacio si no existe
+func GetBacktestDatasetByAssetTimeframeService(idAsset primitive.ObjectID, idTimeframe primitive.ObjectID) (models.BacktestDatasetsModelType, *cmm.ErrorHandler) {
+	var result models.BacktestDatasetsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"id_asset": idAsset, "id_candlestick_timeframe": idTimeframe, "logical_delete": false}
+	err := models.BacktestDatasetsModel.FindOne(ctx, filter).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE109")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetTriggersAwaitingBacktestService triggers de los agentes que esperan al Financial Judge con el asset y la
+// temporalidad del dataset y sin corrida que sirva: ni una en cola o en ejecucion ni una exitosa sobre el archivo actual
+// del dataset
+func GetTriggersAwaitingBacktestService(dataset models.BacktestDatasetsModelType) ([]models.TriggersModelType, *cmm.ErrorHandler) {
+	triggers := []models.TriggersModelType{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"tag_status":               cmm.GenericStatusPendingFinancialAgent.Tag,
+		"id_asset":                 dataset.IDAsset,
+		"id_candlestick_timeframe": dataset.IDCandlestickTimeframe,
+		"logical_delete":           false,
+	}
+	cursor, err := models.TriggersModel.Find(ctx, filter)
+	if err != nil {
+		return triggers, cmm.NewErrorHandler(err, "Error listando los triggers que esperan su backtest", cmm.LevelDatabase, "SLISE110")
+	}
+	if err := cursor.All(ctx, &triggers); err != nil {
+		return []models.TriggersModelType{}, cmm.NewErrorHandler(err, "Error leyendo los triggers que esperan su backtest", cmm.LevelDatabase, "SLISE111")
+	}
+	if len(triggers) == 0 {
+		return triggers, cmm.NewEmptyErrorHandler()
+	}
+
+	idTriggers := make([]primitive.ObjectID, 0, len(triggers))
+	for _, trigger := range triggers {
+		idTriggers = append(idTriggers, trigger.ID)
+	}
+	runsFilter := bson.M{
+		"id_trigger":     bson.M{"$in": idTriggers},
+		"logical_delete": false,
+		"$or": []bson.M{
+			{"tag_status": bson.M{"$in": []string{cmm.BacktestRunStatusQueued.Tag, cmm.BacktestRunStatusRunning.Tag}}},
+			{"tag_status": cmm.BacktestRunStatusSuccess.Tag, "dataset_sha256": dataset.FileSha256},
+		},
+	}
+	covered, err := models.BacktestRunsModel.Distinct(ctx, "id_trigger", runsFilter)
+	if err != nil {
+		return []models.TriggersModelType{}, cmm.NewErrorHandler(err, "Error buscando las corridas de los triggers que esperan su backtest", cmm.LevelDatabase, "SLISE112")
+	}
+
+	skip := map[primitive.ObjectID]bool{}
+	for _, value := range covered {
+		if idTrigger, ok := value.(primitive.ObjectID); ok {
+			skip[idTrigger] = true
+		}
+	}
+	awaiting := make([]models.TriggersModelType, 0, len(triggers))
+	for _, trigger := range triggers {
+		if !skip[trigger.ID] {
+			awaiting = append(awaiting, trigger)
+		}
+	}
+	return awaiting, cmm.NewEmptyErrorHandler()
+}
+
+// GetPendingFinancialAgentTriggersService triggers que esperan al Financial Judge, los creados primero, hasta limit
+func GetPendingFinancialAgentTriggersService(limit int) ([]models.TriggersModelType, *cmm.ErrorHandler) {
+	triggers := []models.TriggersModelType{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"tag_status": cmm.GenericStatusPendingFinancialAgent.Tag, "logical_delete": false}
+	opts := options.Find().SetSort(bson.D{{Key: "created_date", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(int64(limit))
+	cursor, err := models.TriggersModel.Find(ctx, filter, opts)
+	if err != nil {
+		return triggers, cmm.NewErrorHandler(err, "Error listando los triggers que esperan al agente financiero", cmm.LevelDatabase, "SLISE113")
+	}
+	if err := cursor.All(ctx, &triggers); err != nil {
+		return []models.TriggersModelType{}, cmm.NewErrorHandler(err, "Error leyendo los triggers que esperan al agente financiero", cmm.LevelDatabase, "SLISE114")
+	}
+
+	return triggers, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentRunByTriggerService corrida de los agentes que apunta al trigger (el que creo o el que lo reemplazo tras un
+// CHANGES_REQUESTED del juez), vacia si no existe
+func GetAgentRunByTriggerService(idTrigger primitive.ObjectID) (models.AgentRunsModelType, *cmm.ErrorHandler) {
+	var result models.AgentRunsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	err := models.AgentRunsModel.FindOne(ctx, bson.M{"id_trigger": idTrigger, "logical_delete": false}).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE115")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetLatestBacktestRunByTriggerService ultima corrida de backtest del trigger con sus operaciones, vacia si no tiene
+func GetLatestBacktestRunByTriggerService(idTrigger primitive.ObjectID) (models.BacktestRunsModelType, *cmm.ErrorHandler) {
+	var result models.BacktestRunsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	opts := options.FindOne().SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}})
+	err := models.BacktestRunsModel.FindOne(ctx, bson.M{"id_trigger": idTrigger, "logical_delete": false}, opts).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE116")
 	}
 
 	return result, cmm.NewEmptyErrorHandler()

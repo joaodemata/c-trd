@@ -654,25 +654,11 @@ func FinishAgentRunDataValidate(next http.Handler) http.Handler {
 			runError = &payload.Error
 		}
 
-		now := time.Now().UTC()
-		steps := make([]models.AgentRunStep, 0, len(payload.Steps))
-		for _, step := range payload.Steps {
-			output := step.Output
-			if output == nil {
-				output = map[string]any{}
-			}
-			problems := step.Problems
-			if problems == nil {
-				problems = []string{}
-			}
-			steps = append(steps, models.AgentRunStep{Agent: step.Agent, Attempt: step.Attempt, Output: output, Problems: problems, CreatedAt: now})
-		}
-
 		finish := services.AgentRunFinish{
 			IDRun:        run.ID,
 			IDThesis:     run.IDThesis,
 			Status:       agentRunStatusByTag[payload.TagStatus],
-			Steps:        steps,
+			Steps:        agentRunSteps(payload.Steps, time.Now().UTC()),
 			IDConditions: idConditions,
 			IDTrigger:    idTrigger,
 			Error:        runError,
@@ -680,6 +666,146 @@ func FinishAgentRunDataValidate(next http.Handler) http.Handler {
 		}
 
 		r = cmm.SetInRequestContext(r, "runFinish", &finish)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// agentRunSteps pasos del runner como se guardan en la corrida: output y problems nunca quedan en null
+func agentRunSteps(payloadSteps []fv.AgentRunStepFormat, now time.Time) []models.AgentRunStep {
+	steps := make([]models.AgentRunStep, 0, len(payloadSteps))
+	for _, step := range payloadSteps {
+		output := step.Output
+		if output == nil {
+			output = map[string]any{}
+		}
+		problems := step.Problems
+		if problems == nil {
+			problems = []string{}
+		}
+		steps = append(steps, models.AgentRunStep{Agent: step.Agent, Attempt: step.Attempt, Output: output, Problems: problems, CreatedAt: now})
+	}
+	return steps
+}
+
+// JudgeAgentTriggerDataValidate valida el veredicto del Financial Judge: el trigger espera al agente financiero y la
+// corrida que apunta a el es del usuario de la sesion. Con CHANGES_REQUESTED el trigger corregido debe existir, ser de
+// ese usuario y esperar al agente financiero; con otra decision no se envia. Deja el veredicto en el contexto (judgement)
+func JudgeAgentTriggerDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.JudgeAgentTriggerFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR102", nil, err)
+			return
+		}
+
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR103", nil, err)
+			return
+		}
+
+		idTrigger, err := cmm.ParseHexToObjectId(payload.IdTrigger)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		trigger, err := services.GetTriggerService(idTrigger)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if trigger.ID.IsZero() {
+			res.Error("FAIL", "El trigger enviado no existe", "DVOPR104", payload.IdTrigger, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if trigger.TagStatus != cmm.GenericStatusPendingFinancialAgent.Tag {
+			res.Error("FAIL", "El trigger no espera al agente financiero", "DVOPR105", trigger.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		run, err := services.GetAgentRunByTriggerService(idTrigger)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if run.ID.IsZero() {
+			res.Error("FAIL", "El trigger no tiene una corrida de los agentes", "DVOPR106", payload.IdTrigger, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if run.IDUser != authSession.IDUser {
+			res.Error("FAIL", "La corrida del trigger pertenece a otro usuario", "DVOPR107", run.ID.Hex(), cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		changesRequested := payload.Decision == cmm.AgentJudgeDecisionChangesRequested
+		if changesRequested && payload.IdNewTrigger == "" {
+			res.Error("FAIL", "Con CHANGES_REQUESTED se debe enviar idNewTrigger", "DVOPR108", nil, cmm.NewEmptyErrorHandler())
+			return
+		}
+		// conditions tambien con REJECTED: una correccion fallida pudo crear condiciones y quedan en la corrida
+		approved := payload.Decision == cmm.AgentJudgeDecisionApproved
+		if (!changesRequested && payload.IdNewTrigger != "") || (approved && len(payload.Conditions) > 0) {
+			res.Error("FAIL", "idNewTrigger solo se envia con CHANGES_REQUESTED y conditions no se envia con APPROVED", "DVOPR109", payload.Decision, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		var idNewTrigger *primitive.ObjectID
+		if changesRequested {
+			id, err := cmm.ParseHexToObjectId(payload.IdNewTrigger)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+
+			newTrigger, err := services.GetTriggerService(id)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			valid := !newTrigger.ID.IsZero() && newTrigger.ID != idTrigger && newTrigger.IDUser == authSession.IDUser &&
+				newTrigger.TagStatus == cmm.GenericStatusPendingFinancialAgent.Tag
+			if !valid {
+				res.Error("FAIL", "El trigger corregido no existe, no es del usuario o no espera al agente financiero", "DVOPR110", payload.IdNewTrigger, cmm.NewEmptyErrorHandler())
+				return
+			}
+			idNewTrigger = &id
+		}
+
+		idConditions := make([]primitive.ObjectID, 0, len(payload.Conditions))
+		for _, idHex := range payload.Conditions {
+			id, err := cmm.ParseHexToObjectId(idHex)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			idConditions = append(idConditions, id)
+		}
+
+		now := time.Now().UTC()
+		var review *models.AgentRunReview
+		if payload.Decision != cmm.AgentJudgeDecisionApproved {
+			judgeReview, err := models.NewAgentRunReview(models.AgentRunReviewEntityTrigger, idTrigger, fv.ReviewDecisionReject, "Financial Judge ("+payload.Decision+"): "+payload.Comment, now)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			review = &judgeReview
+		}
+
+		judgement := services.AgentTriggerJudgement{
+			IDRun:        run.ID,
+			IDTrigger:    idTrigger,
+			Decision:     payload.Decision,
+			Steps:        agentRunSteps(payload.Steps, now),
+			Review:       review,
+			IDNewTrigger: idNewTrigger,
+			IDConditions: idConditions,
+		}
+
+		r = cmm.SetInRequestContext(r, "judgement", &judgement)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -761,7 +887,8 @@ func ReviewTriggerDataValidate(next http.Handler) http.Handler {
 			res.Error("FAIL", "El trigger enviado no existe", "DVOPR041", payload.IdTrigger, cmm.NewEmptyErrorHandler())
 			return
 		}
-		if trigger.TagStatus != cmm.GenericStatusPendingForApprove.Tag {
+		// El super usuario puede revisarlo tambien antes del veredicto del Financial Judge
+		if !models.IsTriggerPendingReview(trigger.TagStatus) {
 			res.Error("FAIL", "El trigger no esta pendiente de aprobacion", "DVOPR042", trigger.TagStatus, cmm.NewEmptyErrorHandler())
 			return
 		}
@@ -1505,8 +1632,11 @@ func CreateBacktestRunsDataValidate(next http.Handler) http.Handler {
 				return
 			}
 
-			triggerProblems := backtestTriggerProblems(idTriggerHex, trigger, dataset)
-			problems = append(problems, triggerProblems...)
+			if trigger.ID.IsZero() {
+				problems = append(problems, fmt.Sprintf("%s: el trigger no existe", idTriggerHex))
+			} else {
+				problems = append(problems, models.BacktestTriggerProblems(trigger, dataset)...)
+			}
 			triggers = append(triggers, trigger)
 		}
 
@@ -1519,29 +1649,4 @@ func CreateBacktestRunsDataValidate(next http.Handler) http.Handler {
 		r = cmm.SetInRequestContext(r, "triggers", triggers)
 		next.ServeHTTP(w, r)
 	})
-}
-
-// backtestTriggerProblems problemas para simular el trigger con el dataset, [] si no tiene
-func backtestTriggerProblems(idTriggerHex string, trigger models.TriggersModelType, dataset models.BacktestDatasetsModelType) []string {
-	if trigger.ID.IsZero() {
-		return []string{fmt.Sprintf("%s: el trigger no existe", idTriggerHex)}
-	}
-
-	problems := []string{}
-	if trigger.IDAsset != dataset.IDAsset {
-		problems = append(problems, fmt.Sprintf("%s: el trigger es de %s y el dataset de %s", trigger.Tag, trigger.TagAsset, dataset.TagAsset))
-	}
-	if trigger.IDCandlestickTimeframe != dataset.IDCandlestickTimeframe {
-		problems = append(problems, fmt.Sprintf("%s: el trigger es de velas %s y el dataset de %s", trigger.Tag, trigger.TagCandlestickTimeframe, dataset.TagCandlestickTimeframe))
-	}
-	if trigger.PineCode == nil || strings.TrimSpace(*trigger.PineCode) == "" {
-		problems = append(problems, fmt.Sprintf("%s: el trigger no tiene pine_code, sus señales salen de ejecutarlo", trigger.Tag))
-	}
-	if _, known := cmm.ActionIsLong[trigger.TagAction]; !known {
-		problems = append(problems, fmt.Sprintf("%s: la accion %s no tiene un sentido de compra o venta conocido", trigger.Tag, trigger.TagAction))
-	}
-	if trigger.MaxCandlestickQty < 1 {
-		problems = append(problems, fmt.Sprintf("%s: max_candlestick_qty debe ser al menos 1", trigger.Tag))
-	}
-	return problems
 }

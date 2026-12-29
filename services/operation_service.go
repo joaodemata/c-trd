@@ -1194,6 +1194,88 @@ func FinishAgentRunService(finish AgentRunFinish, now time.Time) *cmm.ErrorHandl
 	return cmm.NewEmptyErrorHandler()
 }
 
+// AgentTriggerJudgement veredicto del Financial Judge sobre un trigger que espera al agente financiero
+type AgentTriggerJudgement struct {
+	IDRun     primitive.ObjectID
+	IDTrigger primitive.ObjectID
+	Decision  string
+	// Pasos del juez y, con CHANGES_REQUESTED, los de los agentes que corrigieron el trigger
+	Steps []models.AgentRunStep
+	// Revision que queda en la corrida al rechazar o pedir cambios (el comentario del juez), nil al aprobar
+	Review *models.AgentRunReview
+	// Trigger corregido (solo CHANGES_REQUESTED): la corrida pasa a apuntar a el
+	IDNewTrigger *primitive.ObjectID
+	// Condiciones que crearon los agentes al corregir el trigger
+	IDConditions []primitive.ObjectID
+}
+
+// JudgeAgentTriggerService aplica el veredicto del Financial Judge en una transaccion. APPROVED deja el trigger
+// pendiente de aprobacion del super usuario; REJECTED y CHANGES_REQUESTED lo dejan no aprobado (se conserva para el
+// historial de los agentes). Los pasos y la revision se guardan en la corrida y, con CHANGES_REQUESTED, la corrida
+// apunta al trigger corregido. Sus condiciones no se tocan: el trigger corregido puede seguir usandolas
+func JudgeAgentTriggerService(judgement AgentTriggerJudgement, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	// Usamos cmm.Database porque cmm.AppConfig puede ser nil al iniciar
+	session, err := cmm.Database.Client().StartSession()
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error iniciando la sesion de MongoDB.", cmm.LevelDatabase, "SOPRE151")
+	}
+	defer session.EndSession(ctx)
+
+	status := cmm.GenericStatusNotApproved
+	if judgement.Decision == cmm.AgentJudgeDecisionApproved {
+		status = cmm.GenericStatusPendingForApprove
+	}
+
+	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
+		// A. El trigger, solo si sigue esperando al agente financiero (el super usuario pudo revisarlo antes)
+		triggerFilter := bson.M{"_id": judgement.IDTrigger, "tag_status": cmm.GenericStatusPendingFinancialAgent.Tag, "logical_delete": false}
+		triggerSet := bson.M{"id_status": status.ID, "tag_status": status.Tag, "status": status.Name, "last_updated_at": now}
+		result, errTrigger := models.TriggersModel.UpdateOne(sessCtx, triggerFilter, bson.M{"$set": triggerSet})
+		if errTrigger != nil {
+			return nil, cmm.NewErrorHandler(errTrigger, "Error guardando el veredicto en el trigger.", cmm.LevelDatabase, "SOPRE152")
+		}
+		if result.MatchedCount == 0 {
+			return nil, cmm.NewErrorHandler(fmt.Errorf("trigger %s", judgement.IDTrigger.Hex()), "El trigger ya no espera al agente financiero.", cmm.LevelError, "SOPRE153")
+		}
+
+		// B. La corrida que lo creo: pasos, revision y, si se corrigio, el trigger nuevo y sus condiciones
+		push := bson.M{"steps": bson.M{"$each": judgement.Steps}}
+		if judgement.Review != nil {
+			push["reviews"] = *judgement.Review
+		}
+		update := bson.M{"$push": push, "$set": bson.M{"last_updated_at": now}}
+		if judgement.IDNewTrigger != nil {
+			update["$set"] = bson.M{"last_updated_at": now, "id_trigger": *judgement.IDNewTrigger}
+		}
+		if len(judgement.IDConditions) > 0 {
+			update["$addToSet"] = bson.M{"id_conditions": bson.M{"$each": judgement.IDConditions}}
+		}
+		runFilter := bson.M{"_id": judgement.IDRun, "id_trigger": judgement.IDTrigger, "logical_delete": false}
+		runResult, errRun := models.AgentRunsModel.UpdateOne(sessCtx, runFilter, update)
+		if errRun != nil {
+			return nil, cmm.NewErrorHandler(errRun, "Error guardando el veredicto en la corrida de los agentes.", cmm.LevelDatabase, "SOPRE154")
+		}
+		if runResult.MatchedCount == 0 {
+			return nil, cmm.NewErrorHandler(fmt.Errorf("run %s", judgement.IDRun.Hex()), "La corrida ya no apunta al trigger.", cmm.LevelError, "SOPRE155")
+		}
+
+		return nil, nil
+	}, txnOpts)
+	if err != nil {
+		var handler *cmm.ErrorHandler
+		if errors.As(err, &handler) {
+			return handler
+		}
+		return cmm.NewErrorHandler(err, "Error en la transaccion del veredicto.", cmm.LevelDatabase, "SOPRE156")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
 // reviewSet campos que cambia la revision. Aprobado queda con el status approvedStatus; rechazado queda NOT-APPROVED
 // (sin borrado logico, se conserva para el historial de los agentes)
 func reviewSet(approve bool, approvedStatus cmm.CatalogStatus, now time.Time) bson.M {
@@ -1293,7 +1375,8 @@ func ReviewTriggerService(idTrigger primitive.ObjectID, approve bool, idConditio
 	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
 	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
 		// A. El trigger
-		filter := bson.M{"_id": idTrigger, "tag_status": cmm.GenericStatusPendingForApprove.Tag, "logical_delete": false}
+		pending := []string{cmm.GenericStatusPendingFinancialAgent.Tag, cmm.GenericStatusPendingForApprove.Tag}
+		filter := bson.M{"_id": idTrigger, "tag_status": bson.M{"$in": pending}, "logical_delete": false}
 		set := reviewSet(approve, cmm.GenericStatusActive, now)
 		result, errUpdate := models.TriggersModel.UpdateOne(sessCtx, filter, bson.M{"$set": set})
 		if errUpdate != nil {
@@ -2210,6 +2293,71 @@ func CreateBacktestRunsService(runs []models.BacktestRunsModelType) ([]string, *
 		ids = append(ids, run.ID.Hex())
 	}
 	return ids, cmm.NewEmptyErrorHandler()
+}
+
+// QueueAgentTriggerBacktestService encola la corrida del trigger que acaba de crear un agente sobre el dataset de su
+// asset y temporalidad, con los costos de models.AgentBacktestSettings. Retorna el id de la corrida, "" si no hay
+// dataset o el trigger no se puede simular (se encolara al subir el dataset)
+func QueueAgentTriggerBacktestService(trigger models.TriggersModelType, owner models.RecordOwnerData) (string, *cmm.ErrorHandler) {
+	dataset, err := GetBacktestDatasetByAssetTimeframeService(trigger.IDAsset, trigger.IDCandlestickTimeframe)
+	if !err.IsEmtpy() {
+		return "", err
+	}
+	if dataset.ID.IsZero() {
+		return "", cmm.NewEmptyErrorHandler()
+	}
+
+	problems := models.BacktestTriggerProblems(trigger, dataset)
+	if len(problems) > 0 {
+		log.Printf("[BACKTEST] El trigger %s no se encola: %s", trigger.Tag, strings.Join(problems, "; "))
+		return "", cmm.NewEmptyErrorHandler()
+	}
+
+	run, err := models.NewBacktestRunModel(dataset, trigger, PineCodeSha256Service(trigger.PineCode), models.AgentBacktestSettings(), owner)
+	if !err.IsEmtpy() {
+		return "", err
+	}
+
+	idRuns, err := CreateBacktestRunsService([]models.BacktestRunsModelType{run})
+	if !err.IsEmtpy() {
+		return "", err
+	}
+	return idRuns[0], cmm.NewEmptyErrorHandler()
+}
+
+// QueuePendingAgentBacktestsService encola, sobre el archivo actual del dataset, las corridas de los triggers de los
+// agentes que esperan al Financial Judge con su asset y temporalidad y que no tienen una corrida que sirva
+// (GetTriggersAwaitingBacktestService). Retorna los ids de las corridas encoladas
+func QueuePendingAgentBacktestsService(idDataset primitive.ObjectID, owner models.RecordOwnerData) ([]string, *cmm.ErrorHandler) {
+	dataset, err := GetBacktestDatasetService(idDataset)
+	if !err.IsEmtpy() {
+		return []string{}, err
+	}
+	if dataset.ID.IsZero() {
+		return []string{}, cmm.NewErrorHandler(fmt.Errorf("dataset %s", idDataset.Hex()), "El dataset no existe", cmm.LevelError, "SOPRE150")
+	}
+
+	triggers, err := GetTriggersAwaitingBacktestService(dataset)
+	if !err.IsEmtpy() {
+		return []string{}, err
+	}
+
+	runs := make([]models.BacktestRunsModelType, 0, len(triggers))
+	for _, trigger := range triggers {
+		problems := models.BacktestTriggerProblems(trigger, dataset)
+		if len(problems) > 0 {
+			log.Printf("[BACKTEST] El trigger %s no se encola: %s", trigger.Tag, strings.Join(problems, "; "))
+			continue
+		}
+
+		run, err := models.NewBacktestRunModel(dataset, trigger, PineCodeSha256Service(trigger.PineCode), models.AgentBacktestSettings(), owner)
+		if !err.IsEmtpy() {
+			return []string{}, err
+		}
+		runs = append(runs, run)
+	}
+
+	return CreateBacktestRunsService(runs)
 }
 
 // FailStaleBacktestRunsService marca fallidas las corridas en ejecucion por mas de BacktestRunClaimTimeout: el binario

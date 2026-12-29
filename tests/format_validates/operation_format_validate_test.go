@@ -477,6 +477,47 @@ func TestFinishAgentRunFormatValidate(t *testing.T) {
 	}
 }
 
+func TestJudgeAgentTriggerFormatValidate(t *testing.T) {
+	t.Parallel()
+
+	valid := func() map[string]any {
+		return map[string]any{
+			"idTrigger":    primitive.NewObjectID().Hex(),
+			"decision":     "CHANGES_REQUESTED",
+			"comment":      "Stop muy ajustado",
+			"steps":        []map[string]any{{"agent": "FINANCIAL_JUDGE", "attempt": 1, "problems": []string{}, "output": map[string]any{"decision": "CHANGES_REQUESTED"}}},
+			"idNewTrigger": primitive.NewObjectID().Hex(),
+			"conditions":   []string{primitive.NewObjectID().Hex()},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		edit         func(body map[string]any)
+		wantTracking string
+	}{
+		{"valida", func(map[string]any) {}, ""},
+		{"aprobado sin trigger nuevo", func(b map[string]any) { b["decision"] = "APPROVED"; delete(b, "idNewTrigger"); delete(b, "conditions") }, ""},
+		{"decision desconocida", func(b map[string]any) { b["decision"] = "APPROVE" }, "CC003"},
+		{"sin comentario", func(b map[string]any) { delete(b, "comment") }, "CC003"},
+		{"comentario muy largo", func(b map[string]any) { b["comment"] = strings.Repeat("c", 4001) }, "CC003"},
+		{"sin pasos", func(b map[string]any) { b["steps"] = []map[string]any{} }, "CC003"},
+		{"trigger nuevo invalido", func(b map[string]any) { b["idNewTrigger"] = "no-es-un-id" }, "CC003"},
+		{"sin trigger", func(b map[string]any) { delete(b, "idTrigger") }, "CC003"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			body := valid()
+			tt.edit(body)
+			if _, tracking := runFormatValidate(t, fv.JudgeAgentTriggerFormatValidate, body); tracking != tt.wantTracking {
+				t.Fatalf("tracking = %q, se esperaba %q", tracking, tt.wantTracking)
+			}
+		})
+	}
+}
+
 func TestCreateAgentProposalFormatValidate(t *testing.T) {
 	t.Parallel()
 

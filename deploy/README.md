@@ -239,8 +239,18 @@ match the one in `/opt/ctrd/env/<env>.env`.
 ## Agents (Thursday night runner)
 
 The agents (`agents/`) turn the weekly theses queue into conditions and a trigger with its Pine code.
-Everything they create has the status `STATUS-PENDING-FOR-APPROVE`: the cron does not evaluate those
-conditions and the hook ignores those triggers until the super user approves them.
+The conditions they create have the status `STATUS-PENDING-FOR-APPROVE` and the triggers
+`STATUS-PENDING-FINANCIAL-AGENT` (waiting for the Financial Judge's verdict on their backtest): the cron
+does not evaluate those conditions and the hook ignores those triggers until the super user approves
+them. When the trigger is created, its backtest is queued if a dataset exists for its asset and
+timeframe (see Backtesting).
+
+**Catalog of the Financial Judge status** (once per environment, before deploying the version that creates
+agent triggers with it):
+
+```powershell
+mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/create_financial_agent_status_catalogs.js
+```
 
 The runner is `cmd/agent_runner`. It is built into the API image and each deploy copies it to
 `/opt/ctrd/agents/bin/agent_runner-<env>` together with `deploy/agents/run_agents.sh`. A cron on the
@@ -334,12 +344,35 @@ wc -c ~/snapshot-dev.json        # at most 100000 bytes; "truncated" lists the p
 | `-dry-run` | Only the company, creating nothing: prints the outputs of every agent as JSON. It does use the Claude plan |
 | `-company-only` | Only the company: creates its theses and proposals and sends the memo, without taking theses |
 | `-skip-company` | Only the theses queue, as before the company existed |
+| `-judge-only` | Only the Financial Judge phase (no company, no theses) |
+| `-judge-wait` | How long the judge phase waits for queued backtests (default `15m`) |
 
 ```bash
 /opt/ctrd/agents/bin/agent_runner-dev -dry-run > ~/company-dev.json
 ```
 
 Deploy the API before running the company: it needs the `/operation/create/agent_company_run` route.
+
+**Financial Judge** (after the theses, in the same run). For each trigger in `STATUS-PENDING-FINANCIAL-AGENT`
+(`GET /list/agent_judge_queue`) whose backtest finished, Go computes the gates on the `triggerOnly`
+variant (at least 10 closed trades, average R > 0, out-of-sample average R > 0 on the last 30% of
+trades, max drawdown <= 15R, best 10% of trades <= 70% of the gross profit) and the judge decides
+(`PUT /operation/agent/judge_trigger`):
+
+- `APPROVED` (only with every gate passed and score >= 65): the trigger goes to `STATUS-PENDING-FOR-APPROVE`
+  for the super user's review.
+- `REJECTED`: the trigger goes to `STATUS-NOT-APPROVED`; the judge's summary is stored in the run's `reviews`.
+- `CHANGES_REQUESTED`: the agents named by the judge create a corrected trigger (it gets its own backtest
+  and verdict) and the old one goes to `STATUS-NOT-APPROVED`. After 2 corrections per thesis it is rejected.
+  A failed backtest (the Pine does not run) goes back to the Pine Author without calling the judge.
+
+The verdict and the numbers are a `FINANCIAL_JUDGE` step in `GET /list/agent_runs`. Triggers without a
+backtest (no dataset for their asset and timeframe) or still queued after `-judge-wait` wait for the
+next run; the super user can review them at any time. To judge without waiting for Thursday:
+
+```bash
+/opt/ctrd/agents/bin/agent_runner-dev -judge-only
+```
 There is no script to run: the collection is created on the first insert and the `AGENT_RUN`
 notification type is already in `create_notification_catalogs.js`. Telegram messages are only sent by
 the environments with the cronjobs on.
@@ -354,7 +387,8 @@ the environments with the cronjobs on.
    `PUT /operation/review/agent_proposal`. A company thesis that ends in `RUN-NEEDS-INPUT` needs no
    answer: the CEO reads the questions in the history the next week.
 4. Review the runs: `GET /list/agent_runs` (each agent attempt, created condition ids and trigger id), then
-   `GET /list/triggers?tagStatus=STATUS-PENDING-FOR-APPROVE`, then `PUT /operation/review/trigger`
+   `GET /list/triggers?tagStatus=STATUS-PENDING-FOR-APPROVE` (or `STATUS-PENDING-FINANCIAL-AGENT`: the
+   review also accepts triggers the Financial Judge has not seen yet), then `PUT /operation/review/trigger`
    and `PUT /operation/review/condition` with `decision` `APPROVE` or `REJECT` (`REJECT` requires a
    `comment`: it is stored in the run's `reviews` so the agents do not propose the same again). Approving a trigger
    also approves its pending conditions. Rejected records stay with `STATUS-NOT-APPROVED` (not
@@ -470,7 +504,12 @@ if the previous run is still working; the container name is `<project>-<service>
 2. Upload it: `POST /operation/backtest/upload_dataset` (multipart: `file`, `idAsset`,
    `idCandlestickTimeframe`, optional `allowSessionGaps=true` for markets with sessions). There is one
    dataset per asset and timeframe; a new upload replaces its file but the old one stays in the volume
-   by its SHA-256, so old runs can be repeated.
+   by its SHA-256, so old runs can be repeated. The upload also queues the runs of the agent triggers in
+   `STATUS-PENDING-FINANCIAL-AGENT` with that asset and timeframe that have no queued or running run and
+   no successful run on the new file (`queuedAgentRuns` in the response).
+   Agent triggers created when the dataset already exists get their run queued at creation
+   (`idBacktestRun` in the response of `POST /operation/create/trigger`). Both use fee 10 bps, slippage
+   5 bps and `conditionSource` `AUTO`.
 3. Queue runs: `POST /operation/backtest/create_runs` with `idDataset`, `idTriggers` (up to 25, each with
    `pine_code`; every entry `alert()` must send `stopLoss` and `takeProfit`, and `idCancel` alerts cancel
    the simulated opportunity like the live hook),

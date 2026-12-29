@@ -805,3 +805,43 @@ func ListAgentHistoryController() http.HandlerFunc {
 		res.Send(http.StatusOK, "SUCCESS", "Historial de la empresa de agentes.", "CLIS022", map[string]any{"history": history, "since": since})
 	}
 }
+
+// ListAgentJudgeQueueController triggers que esperan al Financial Judge (los mas antiguos primero, hasta
+// cmm.AgentJudgeQueueLimit) con la corrida de los agentes que apunta a cada uno y su ultimo backtest con las operaciones
+func ListAgentJudgeQueueController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		triggers, err := services.GetPendingFinancialAgentTriggersService(cmm.AgentJudgeQueueLimit)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		items := make([]models.AgentJudgeQueueItem, 0, len(triggers))
+		for _, trigger := range triggers {
+			run, err := services.GetAgentRunByTriggerService(trigger.ID)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+
+			backtest, err := services.GetLatestBacktestRunByTriggerService(trigger.ID)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+
+			item := models.AgentJudgeQueueItem{Trigger: trigger}
+			if !run.ID.IsZero() {
+				item.Run = &run
+			}
+			if !backtest.ID.IsZero() {
+				item.Backtest = &backtest
+			}
+			items = append(items, item)
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Triggers que esperan al agente financiero.", "CLIS025", map[string]any{"items": items})
+	}
+}

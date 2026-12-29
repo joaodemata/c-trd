@@ -1,7 +1,9 @@
 package models
 
 import (
+	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	cmm "c_trd/common"
@@ -163,6 +165,39 @@ type BacktestRunsModelType struct {
 
 // Model pointer
 var BacktestRunsModel *mongo.Collection
+
+// Helpers
+
+// BacktestTriggerProblems problemas para simular el trigger con el dataset, [] si no tiene
+func BacktestTriggerProblems(trigger TriggersModelType, dataset BacktestDatasetsModelType) []string {
+	problems := []string{}
+	if trigger.IDAsset != dataset.IDAsset {
+		problems = append(problems, fmt.Sprintf("%s: el trigger es de %s y el dataset de %s", trigger.Tag, trigger.TagAsset, dataset.TagAsset))
+	}
+	if trigger.IDCandlestickTimeframe != dataset.IDCandlestickTimeframe {
+		problems = append(problems, fmt.Sprintf("%s: el trigger es de velas %s y el dataset de %s", trigger.Tag, trigger.TagCandlestickTimeframe, dataset.TagCandlestickTimeframe))
+	}
+	if trigger.PineCode == nil || strings.TrimSpace(*trigger.PineCode) == "" {
+		problems = append(problems, fmt.Sprintf("%s: el trigger no tiene pine_code, sus señales salen de ejecutarlo", trigger.Tag))
+	}
+	if _, known := cmm.ActionIsLong[trigger.TagAction]; !known {
+		problems = append(problems, fmt.Sprintf("%s: la accion %s no tiene un sentido de compra o venta conocido", trigger.Tag, trigger.TagAction))
+	}
+	if trigger.MaxCandlestickQty < 1 {
+		problems = append(problems, fmt.Sprintf("%s: max_candlestick_qty debe ser al menos 1", trigger.Tag))
+	}
+	return problems
+}
+
+// AgentBacktestSettings costos con los que se encolan solas las corridas de los triggers de los agentes (al crear el
+// trigger o al subir el dataset de su asset y temporalidad)
+func AgentBacktestSettings() BacktestSettings {
+	return BacktestSettings{
+		FeeBps:          cmm.AgentBacktestFeeBps,
+		SlippageBps:     cmm.AgentBacktestSlippageBps,
+		ConditionSource: cmm.BacktestConditionSourceAuto,
+	}
+}
 
 // CONSTRUCTORS
 

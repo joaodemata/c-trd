@@ -43,6 +43,8 @@ func operationRoutes(server *http.ServeMux) *http.ServeMux {
 	// Corridas del runner de los jueves en la noche (usuario agente): toma hasta 5 tesis FIFO y cierra cada corrida
 	api.Post("/operation/agent/start_run", controllers.StartAgentRunController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeAgent.Tag))
 	api.Put("/operation/agent/finish_run", controllers.FinishAgentRunController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeAgent.Tag), fv.FinishAgentRunFormatValidate, dv.FinishAgentRunDataValidate)
+	// Veredicto del Financial Judge sobre un trigger que espera al agente financiero (usuario agente, fase del juez del runner)
+	api.Put("/operation/agent/judge_trigger", controllers.JudgeAgentTriggerController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeAgent.Tag), fv.JudgeAgentTriggerFormatValidate, dv.JudgeAgentTriggerDataValidate)
 
 	// CSV de Google Trends por asset: se sube manualmente y las condiciones lo leen desde el mismo servidor
 	api.Post("/operation/google_trends/upload", controllers.GoogleTrendsUploadController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), fv.GoogleTrendsUploadFormatValidate, dv.GoogleTrendsUploadDataValidate)

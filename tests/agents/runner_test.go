@@ -13,6 +13,7 @@ import (
 
 	"c_trd/agents"
 	cmm "c_trd/common"
+	"c_trd/models"
 	"c_trd/tests/testutil"
 )
 
@@ -38,6 +39,10 @@ type fakeCtrd struct {
 	triggerBodies      []map[string]any
 	rejectFirstTrigger bool
 	finishes           []agents.FinishRunRequest
+	// Respuestas de la cola del juez por consulta; la ultima se repite. Sin respuestas la cola esta vacia
+	judgeQueues [][]models.AgentJudgeQueueItem
+	judgeLists  int
+	judgements  []agents.JudgeTriggerRequest
 }
 
 func respond(w http.ResponseWriter, status string, data any) {
@@ -117,6 +122,24 @@ func (f *fakeCtrd) handler(t *testing.T) http.Handler {
 		}
 		respond(w, "SUCCESS", map[string]any{"idTrigger": fakeIDTrigger, "idWebhook": "x"})
 	})
+	mux.HandleFunc("GET /list/agent_judge_queue", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		items := []models.AgentJudgeQueueItem{}
+		if len(f.judgeQueues) > 0 {
+			items = f.judgeQueues[min(f.judgeLists, len(f.judgeQueues)-1)]
+		}
+		f.judgeLists++
+		respond(w, "SUCCESS", map[string]any{"items": items})
+	})
+	mux.HandleFunc("PUT /operation/agent/judge_trigger", func(w http.ResponseWriter, r *http.Request) {
+		var request agents.JudgeTriggerRequest
+		json.NewDecoder(r.Body).Decode(&request)
+		f.mu.Lock()
+		f.judgements = append(f.judgements, request)
+		f.mu.Unlock()
+		respond(w, "SUCCESS", map[string]any{"idTrigger": request.IdTrigger, "decision": request.Decision})
+	})
 	mux.HandleFunc("PUT /operation/agent/finish_run", func(w http.ResponseWriter, r *http.Request) {
 		var finish agents.FinishRunRequest
 		json.NewDecoder(r.Body).Decode(&finish)
@@ -142,8 +165,13 @@ func (s *scriptedLLM) Complete(ctx context.Context, systemPrompt string, input s
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, agent := range []string{"Condition Designer", "Trigger Composer", "Pine Condition Author", "Pine Author"} {
-		if strings.Contains(systemPrompt, agent) {
+	// El juez por el titulo de su prompt: los prompts de los agentes 1-3 lo nombran al describir judgeFeedback
+	for _, agent := range []string{"Financial Judge", "Condition Designer", "Trigger Composer", "Pine Condition Author", "Pine Author"} {
+		marker := agent
+		if agent == "Financial Judge" {
+			marker = "Financial Judge (system prompt)"
+		}
+		if strings.Contains(systemPrompt, marker) {
 			s.inputs[agent] = append(s.inputs[agent], input)
 			if len(s.responses[agent]) == 0 {
 				return "", cmm.NewErrorHandler(fmt.Errorf("no response"), "sin respuesta para "+agent, cmm.LevelFatal, "AGTEST002")
