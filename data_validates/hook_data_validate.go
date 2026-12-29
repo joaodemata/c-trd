@@ -45,6 +45,10 @@ func TriggerHookDataValidate(next http.Handler) http.Handler {
 		}
 
 		// Un trigger creado por un agente no dispara oportunidades hasta que el super usuario lo apruebe
+		if triggerData.TagStatus == cmm.GenericStatusPendingFinancialAgent.Tag {
+			res.Error("FAIL", "El trigger esta pendiente del agente financiero", "DVHOOK014", payload.IdWebhook, cmm.NewEmptyErrorHandler())
+			return
+		}
 		if triggerData.TagStatus == cmm.GenericStatusPendingForApprove.Tag {
 			res.Error("FAIL", "El trigger esta pendiente de aprobacion", "DVHOOK005", payload.IdWebhook, cmm.NewEmptyErrorHandler())
 			return

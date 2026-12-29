@@ -177,6 +177,27 @@ func TestTriggerWebhookID(t *testing.T) {
 	}
 }
 
+func TestIsTriggerPendingReview(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		status cmm.CatalogStatus
+		want   bool
+	}{
+		{cmm.GenericStatusPendingFinancialAgent, true},
+		{cmm.GenericStatusPendingForApprove, true},
+		{cmm.GenericStatusActive, false},
+		{cmm.GenericStatusInactive, false},
+		{cmm.GenericStatusNotApproved, false},
+		{cmm.GenericStatusDead, false},
+	}
+	for _, tt := range tests {
+		if got := models.IsTriggerPendingReview(tt.status.Tag); got != tt.want {
+			t.Errorf("IsTriggerPendingReview(%s) = %v, se esperaba %v", tt.status.Tag, got, tt.want)
+		}
+	}
+}
+
 func TestNewTriggerModel_AgentPendingAndCode(t *testing.T) {
 	t.Parallel()
 
@@ -195,8 +216,8 @@ func TestNewTriggerModel_AgentPendingAndCode(t *testing.T) {
 
 	code := `alert("{\"idWebhook\":\"{{ID_WEBHOOK}}\"}") // {{ID_WEBHOOK}}`
 	trigger := newAgentTrigger(&models.TriggerOptionalData{PineCode: &code})
-	if trigger.TagStatus != cmm.GenericStatusPendingForApprove.Tag {
-		t.Errorf("status = %s, el trigger de un agente nace pendiente de aprobacion", trigger.TagStatus)
+	if trigger.TagStatus != cmm.GenericStatusPendingFinancialAgent.Tag || trigger.IDStatus != cmm.GenericStatusPendingFinancialAgent.ID {
+		t.Errorf("status = %s, el trigger de un agente nace pendiente del agente financiero", trigger.TagStatus)
 	}
 	want := `alert("{\"idWebhook\":\"` + trigger.IDWebhook.Hex() + `\"}") // ` + trigger.IDWebhook.Hex()
 	if trigger.PineCode == nil || *trigger.PineCode != want {
