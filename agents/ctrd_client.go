@@ -301,3 +301,27 @@ func (c *CtrdClient) CreateCompanyRun(ctx context.Context, body CompanyRunReques
 	err := c.do(ctx, http.MethodPost, "/operation/create/agent_company_run", nil, body, &data)
 	return data.IdCompanyRun, err
 }
+
+// ListJudgeQueue triggers que esperan al Financial Judge con su corrida y su ultimo backtest
+func (c *CtrdClient) ListJudgeQueue(ctx context.Context) ([]models.AgentJudgeQueueItem, *cmm.ErrorHandler) {
+	var data struct {
+		Items []models.AgentJudgeQueueItem `json:"items"`
+	}
+	err := c.do(ctx, http.MethodGet, "/list/agent_judge_queue", nil, nil, &data)
+	return data.Items, err
+}
+
+// JudgeTriggerRequest body de PUT /operation/agent/judge_trigger (fv.JudgeAgentTriggerFormat)
+type JudgeTriggerRequest struct {
+	IdTrigger    string    `json:"idTrigger"`
+	Decision     string    `json:"decision"`
+	Comment      string    `json:"comment"`
+	Steps        []RunStep `json:"steps"`
+	IdNewTrigger string    `json:"idNewTrigger,omitempty"`
+	Conditions   []string  `json:"conditions,omitempty"`
+}
+
+// JudgeTrigger guarda el veredicto del juez sobre el trigger
+func (c *CtrdClient) JudgeTrigger(ctx context.Context, request JudgeTriggerRequest) *cmm.ErrorHandler {
+	return c.do(ctx, http.MethodPut, "/operation/agent/judge_trigger", nil, request, nil)
+}

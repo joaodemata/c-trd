@@ -16,6 +16,12 @@
 //	-company-only  solo la empresa, no toma tesis de la cola
 //	-skip-company  solo las tesis de la cola, sin la empresa
 //	-dry-run       solo la empresa y sin crear nada: imprime sus salidas en JSON por la salida estandar (usa el plan de Claude)
+//	-judge-only    solo la fase del Financial Judge, sin la empresa ni las tesis
+//	-judge-wait    espera maxima de los backtests en cola en la fase del juez (por defecto 15m)
+//
+// Despues de las tesis corre la fase del Financial Judge: juzga el backtest de los triggers que esperan al agente
+// financiero y, si pide cambios, los agentes corrigen el trigger. Si las tesis se detienen (ej: se acabo el plan de
+// Claude) la fase no corre
 //
 // Con -snapshot-only solo arma el snapshot de la empresa de agentes, lo imprime en JSON por la salida estandar y
 // termina sin tocar la cola de tesis ni llamar a Claude (sirve para revisar que datos veran los agentes)
@@ -39,9 +45,17 @@ func main() {
 	companyOnly := flag.Bool("company-only", false, "corre la empresa de agentes y termina sin tomar tesis")
 	skipCompany := flag.Bool("skip-company", false, "procesa las tesis sin correr la empresa de agentes")
 	dryRun := flag.Bool("dry-run", false, "corre la empresa de agentes sin crear nada e imprime sus salidas")
+	judgeOnly := flag.Bool("judge-only", false, "corre solo la fase del Financial Judge")
+	judgeWait := flag.Duration("judge-wait", agents.DefaultJudgeWait, "espera maxima de los backtests en cola en la fase del juez")
 	flag.Parse()
 	if *skipCompany && (*companyOnly || *dryRun) {
 		log.Fatal("[AGENTS] -skip-company no se puede usar con -company-only ni con -dry-run")
+	}
+	if *judgeOnly && (*companyOnly || *dryRun || *skipCompany) {
+		log.Fatal("[AGENTS] -judge-only no se puede usar con -company-only, -dry-run ni -skip-company")
+	}
+	if *judgeWait <= 0 {
+		log.Fatal("[AGENTS] -judge-wait debe ser mayor a 0")
 	}
 
 	apiURL := os.Getenv("CTRD_AGENT_API_URL")
@@ -56,8 +70,8 @@ func main() {
 		log.Fatal("[AGENTS] CTRD_AGENT_MAX_ATTEMPTS debe ser un numero entre 1 y 5")
 	}
 
-	// Limite total de la corrida: la empresa (agents.CompanyTimeout) y cmm.AgentThesesPerRun tesis con sus reintentos. Si vence, las tesis que faltan
-	// vuelven a la cola
+	// Limite total de la corrida: la empresa (agents.CompanyTimeout), cmm.AgentThesesPerRun tesis con sus reintentos y la
+	// fase del juez. Si vence, las tesis que faltan vuelven a la cola y los triggers sin juzgar siguen esperando
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
 	defer cancel()
 
@@ -74,7 +88,9 @@ func main() {
 	llm := agents.ClaudeCLI{Bin: envOrDefault("CTRD_AGENT_CLAUDE_BIN", "claude"), Model: os.Getenv("CTRD_AGENT_MODEL")}
 	err := cmm.NewEmptyErrorHandler()
 
-	if !*skipCompany {
+	runner := agents.Runner{Client: client, LLM: llm, MaxAttempts: maxAttempts, JudgeWait: *judgeWait}
+
+	if !*skipCompany && !*judgeOnly {
 		webLLM := llm
 		webLLM.AllowedTools = []string{"WebSearch"}
 		webLLM.MaxTurns = agents.WebSearchMaxTurns
@@ -91,9 +107,13 @@ func main() {
 	}
 
 	// Si la empresa falla, las tesis de la cola se procesan igual
-	if !*companyOnly && !*dryRun {
-		runner := agents.Runner{Client: client, LLM: llm, MaxAttempts: maxAttempts}
+	if !*companyOnly && !*dryRun && !*judgeOnly {
 		err = runner.Run(ctx)
+	}
+
+	// El juez corre si las tesis terminaron sin un fallo fatal (Claude o c-trd caidos)
+	if !*companyOnly && !*dryRun && err.IsEmtpy() {
+		err = runner.Judge(ctx)
 	}
 
 	if errLogout := client.Logout(context.Background()); !errLogout.IsEmtpy() {

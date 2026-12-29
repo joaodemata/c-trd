@@ -344,12 +344,35 @@ wc -c ~/snapshot-dev.json        # at most 100000 bytes; "truncated" lists the p
 | `-dry-run` | Only the company, creating nothing: prints the outputs of every agent as JSON. It does use the Claude plan |
 | `-company-only` | Only the company: creates its theses and proposals and sends the memo, without taking theses |
 | `-skip-company` | Only the theses queue, as before the company existed |
+| `-judge-only` | Only the Financial Judge phase (no company, no theses) |
+| `-judge-wait` | How long the judge phase waits for queued backtests (default `15m`) |
 
 ```bash
 /opt/ctrd/agents/bin/agent_runner-dev -dry-run > ~/company-dev.json
 ```
 
 Deploy the API before running the company: it needs the `/operation/create/agent_company_run` route.
+
+**Financial Judge** (after the theses, in the same run). For each trigger in `STATUS-PENDING-FINANCIAL-AGENT`
+(`GET /list/agent_judge_queue`) whose backtest finished, Go computes the gates on the `triggerOnly`
+variant (at least 10 closed trades, average R > 0, out-of-sample average R > 0 on the last 30% of
+trades, max drawdown <= 15R, best 10% of trades <= 70% of the gross profit) and the judge decides
+(`PUT /operation/agent/judge_trigger`):
+
+- `APPROVED` (only with every gate passed and score >= 65): the trigger goes to `STATUS-PENDING-FOR-APPROVE`
+  for the super user's review.
+- `REJECTED`: the trigger goes to `STATUS-NOT-APPROVED`; the judge's summary is stored in the run's `reviews`.
+- `CHANGES_REQUESTED`: the agents named by the judge create a corrected trigger (it gets its own backtest
+  and verdict) and the old one goes to `STATUS-NOT-APPROVED`. After 2 corrections per thesis it is rejected.
+  A failed backtest (the Pine does not run) goes back to the Pine Author without calling the judge.
+
+The verdict and the numbers are a `FINANCIAL_JUDGE` step in `GET /list/agent_runs`. Triggers without a
+backtest (no dataset for their asset and timeframe) or still queued after `-judge-wait` wait for the
+next run; the super user can review them at any time. To judge without waiting for Thursday:
+
+```bash
+/opt/ctrd/agents/bin/agent_runner-dev -judge-only
+```
 There is no script to run: the collection is created on the first insert and the `AGENT_RUN`
 notification type is already in `create_notification_catalogs.js`. Telegram messages are only sent by
 the environments with the cronjobs on.

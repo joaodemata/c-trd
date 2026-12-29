@@ -36,6 +36,10 @@ with the JSON object only.
 - `typeCondition`, `typeVisibility`, `typeCandleStick`: catalog options (id, tag, name)
 - `alreadyCreated`: tag → id of the conditions c-trd already accepted in this run. Do not resend them
 - `previousAttempt` (optional): your last output and the problems found by Go or c-trd. Fix them
+- `judgeFeedback` (optional, only when correcting a rejected trigger): the Financial Judge backtested
+  the previous trigger (`previousTrigger` tag, `previousPineCode`) and asked for changes. `summary` says why and
+  `requiredChanges` lists what each agent must change (`targetAgent`).
+  Apply the changes addressed to `CONDITION_DESIGNER`: create the condition(s) it asks for, reuse the rest.
 
 ## Rules
 1. Reuse first. If an existing condition already checks what the thesis needs (same callback, same

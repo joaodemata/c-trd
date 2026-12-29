@@ -35,6 +35,8 @@ func listRoutes(server *http.ServeMux) *http.ServeMux {
 	api.Get("/list/agent_signals", c.ListAgentSignalsController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...), fv.AgentSnapshotFormatValidate)
 	api.Get("/list/agent_performance", c.ListAgentPerformanceController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...), fv.AgentSnapshotFormatValidate)
 	api.Get("/list/agent_history", c.ListAgentHistoryController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...), fv.AgentSnapshotFormatValidate)
+	// Cola del Financial Judge: triggers que esperan al agente financiero con su corrida y su ultimo backtest
+	api.Get("/list/agent_judge_queue", c.ListAgentJudgeQueueController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(agentSnapshotPrivileges...))
 	// Usuarios del sistema (super usuario): startDate y endDate por fecha de creacion, tagPrivilege opcional
 	api.Get("/list/users", c.ListUsersController(), generalRateLimit, cmm.AuthenticateRequestMiddleware, dv.AuthDataValidate, dv.PrivilegesDataValidate(cmm.UserPrivilegeSuperUser.Tag), cmm.PaginationFormatValidate, fv.ListUsersFormatValidate)
 	// Portfolios del usuario de la sesion y las transacciones de uno de ellos (startDate y endDate por fecha de ejecucion)

@@ -1943,6 +1943,66 @@ func GetTriggersAwaitingBacktestService(dataset models.BacktestDatasetsModelType
 	return awaiting, cmm.NewEmptyErrorHandler()
 }
 
+// GetPendingFinancialAgentTriggersService triggers que esperan al Financial Judge, los creados primero, hasta limit
+func GetPendingFinancialAgentTriggersService(limit int) ([]models.TriggersModelType, *cmm.ErrorHandler) {
+	triggers := []models.TriggersModelType{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"tag_status": cmm.GenericStatusPendingFinancialAgent.Tag, "logical_delete": false}
+	opts := options.Find().SetSort(bson.D{{Key: "created_date", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(int64(limit))
+	cursor, err := models.TriggersModel.Find(ctx, filter, opts)
+	if err != nil {
+		return triggers, cmm.NewErrorHandler(err, "Error listando los triggers que esperan al agente financiero", cmm.LevelDatabase, "SLISE113")
+	}
+	if err := cursor.All(ctx, &triggers); err != nil {
+		return []models.TriggersModelType{}, cmm.NewErrorHandler(err, "Error leyendo los triggers que esperan al agente financiero", cmm.LevelDatabase, "SLISE114")
+	}
+
+	return triggers, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentRunByTriggerService corrida de los agentes que apunta al trigger (el que creo o el que lo reemplazo tras un
+// CHANGES_REQUESTED del juez), vacia si no existe
+func GetAgentRunByTriggerService(idTrigger primitive.ObjectID) (models.AgentRunsModelType, *cmm.ErrorHandler) {
+	var result models.AgentRunsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	err := models.AgentRunsModel.FindOne(ctx, bson.M{"id_trigger": idTrigger, "logical_delete": false}).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE115")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetLatestBacktestRunByTriggerService ultima corrida de backtest del trigger con sus operaciones, vacia si no tiene
+func GetLatestBacktestRunByTriggerService(idTrigger primitive.ObjectID) (models.BacktestRunsModelType, *cmm.ErrorHandler) {
+	var result models.BacktestRunsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	opts := options.FindOne().SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}})
+	err := models.BacktestRunsModel.FindOne(ctx, bson.M{"id_trigger": idTrigger, "logical_delete": false}, opts).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE116")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
 // GetConditionEvaluationsUntilService evaluaciones correctas (evaluated) de la condicion con executed_at hasta until,
 // ordenadas por executed_at. Solo trae los campos que usa el backtest
 func GetConditionEvaluationsUntilService(idCondition primitive.ObjectID, until time.Time) ([]models.ConditionEvaluationsModelType, *cmm.ErrorHandler) {
