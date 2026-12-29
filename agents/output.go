@@ -21,6 +21,8 @@ const (
 	PromptPineAuthor        = "03_pine_author"
 	// Pine Author en modo condicion: escribe el Pine de una condicion de webhook
 	PromptPineConditionAuthor = "03b_pine_condition_author"
+	// Juez del backtest de los triggers que esperan al agente financiero
+	PromptFinancialJudge = "04_financial_judge"
 
 	// Empresa de agentes (fase 0): los tres analistas comparten el schema 05_analyst
 	PromptMacroeconomist   = "05_macroeconomist"
@@ -157,6 +159,45 @@ func ValidatePineConditionOutput(out PineConditionOutput) []string {
 	for _, check := range checks {
 		if !check.ok {
 			problems = append(problems, check.problem)
+		}
+	}
+	return problems
+}
+
+// ValidateJudgeOutput revisa el contrato del Financial Judge: decision y score validos, al menos una razon y, al pedir
+// cambios, al menos un cambio dirigido a un agente que lo pueda hacer
+func ValidateJudgeOutput(out FinancialJudgeOutput) []string {
+	problems := []string{}
+	decisions := map[string]bool{cmm.AgentJudgeDecisionApproved: true, cmm.AgentJudgeDecisionRejected: true, cmm.AgentJudgeDecisionChangesRequested: true}
+	if !decisions[out.Decision] {
+		problems = append(problems, fmt.Sprintf("decision=%q debe ser APPROVED, REJECTED o CHANGES_REQUESTED", out.Decision))
+	}
+	if out.Score < 0 || out.Score > 100 {
+		problems = append(problems, fmt.Sprintf("score=%d debe estar entre 0 y 100", out.Score))
+	}
+	if strings.TrimSpace(out.Summary) == "" {
+		problems = append(problems, "summary vacio")
+	}
+	if len(out.Reasons) == 0 {
+		problems = append(problems, "reasons debe tener al menos una razon")
+	}
+	impacts := map[string]bool{"POSITIVE": true, "NEGATIVE": true, "NEUTRAL": true}
+	for i, reason := range out.Reasons {
+		if !impacts[reason.Impact] {
+			problems = append(problems, fmt.Sprintf("reasons[%d].impact=%q debe ser POSITIVE, NEGATIVE o NEUTRAL", i, reason.Impact))
+		}
+	}
+
+	targets := map[string]bool{AgentConditionDesigner: true, AgentTriggerComposer: true, AgentPineAuthor: true}
+	if out.Decision == cmm.AgentJudgeDecisionChangesRequested && len(out.RequiredChanges) == 0 {
+		problems = append(problems, "CHANGES_REQUESTED necesita al menos un requiredChanges")
+	}
+	for i, change := range out.RequiredChanges {
+		if !targets[change.TargetAgent] {
+			problems = append(problems, fmt.Sprintf("requiredChanges[%d].targetAgent=%q debe ser CONDITION_DESIGNER, TRIGGER_COMPOSER o PINE_AUTHOR", i, change.TargetAgent))
+		}
+		if strings.TrimSpace(change.Change) == "" {
+			problems = append(problems, fmt.Sprintf("requiredChanges[%d].change vacio", i))
 		}
 	}
 	return problems

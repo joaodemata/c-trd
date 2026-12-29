@@ -15,11 +15,15 @@ import (
 
 // Runner ejecuta los agentes 1-3 sobre las tesis de la cola: crea las condiciones que faltan, arma el trigger con
 // todas las condiciones existentes, escribe el Pine y crea el trigger. Todo queda pendiente de revision del super
-// usuario. El agente 4 (backtest) queda para despues
+// usuario. El agente 4 (Financial Judge) corre despues con Judge (judge.go)
 type Runner struct {
 	Client      *CtrdClient
 	LLM         LLM
 	MaxAttempts int // intentos por agente
+	// Fase del juez (Judge): espera maxima de los backtests en cola y cada cuanto se consulta la cola. Cero usa
+	// DefaultJudgeWait y defaultJudgePoll
+	JudgeWait time.Duration
+	JudgePoll time.Duration
 }
 
 // thesisRun estado de una tesis mientras la procesan los agentes
@@ -28,6 +32,8 @@ type thesisRun struct {
 	steps        []RunStep
 	attempts     map[string]int
 	idConditions []string
+	// Veredicto del Financial Judge que piden corregir, nil fuera de una correccion
+	feedback *judgeFeedback
 }
 
 // finishRunTimeout tiempo para cerrar una corrida aunque el limite total de la corrida ya haya vencido
@@ -347,6 +353,7 @@ type designerInput struct {
 	TypeCandleStick    []catalogOption                     `json:"typeCandleStick"`
 	AlreadyCreated     map[string]string                   `json:"alreadyCreated"`
 	PreviousAttempt    *previousAttempt                    `json:"previousAttempt,omitempty"`
+	JudgeFeedback      *judgeFeedback                      `json:"judgeFeedback,omitempty"`
 }
 
 // runConditionDesigner crea las condiciones que faltan. Las que el backend acepta se guardan aunque otras fallen; en el
@@ -364,6 +371,7 @@ func (r *Runner) runConditionDesigner(ctx context.Context, run *thesisRun, thesi
 			Thesis: thesis, ExistingConditions: summarizeConditions(data.Conditions), Apis: data.Apis, Callbacks: data.Callbacks,
 			TypeCondition: data.catalogOptions(cmm.CatalogTypeCondition), TypeVisibility: data.catalogOptions(cmm.CatalogTypeVisibility),
 			TypeCandleStick: data.catalogOptions(cmm.CatalogTypeCandleStick), AlreadyCreated: created, PreviousAttempt: previous,
+			JudgeFeedback: run.feedback,
 		}
 
 		decoded, raw, problems, fatal := callAgent[ConditionDesignerOutput](ctx, r, PromptConditionDesigner, input)
@@ -520,6 +528,7 @@ type composerInput struct {
 	TypeVisibility       []catalogOption    `json:"typeVisibility"`
 	PreviousAttempt      *previousAttempt   `json:"previousAttempt,omitempty"`
 	ConditionsThisRunIds []string           `json:"conditionsCreatedThisRun"`
+	JudgeFeedback        *judgeFeedback     `json:"judgeFeedback,omitempty"`
 }
 
 type pineTrigger struct {
@@ -537,6 +546,7 @@ type pineInput struct {
 	Conditions      []conditionSummary `json:"conditions"`
 	CancelReasons   []catalogOption    `json:"cancelReasons"`
 	PreviousAttempt *previousAttempt   `json:"previousAttempt,omitempty"`
+	JudgeFeedback   *judgeFeedback     `json:"judgeFeedback,omitempty"`
 }
 
 // runTrigger arma el trigger, escribe el Pine y lo crea. Si c-trd rechaza el trigger (ej: condiciones incompatibles o
@@ -560,6 +570,7 @@ func (r *Runner) runTrigger(ctx context.Context, run *thesisRun, thesis thesisIn
 			TypeVisibility:       data.catalogOptions(cmm.CatalogTypeVisibility),
 			PreviousAttempt:      previous,
 			ConditionsThisRunIds: run.idConditions,
+			JudgeFeedback:        run.feedback,
 		}
 
 		out, raw, problems, fatal := callAgent[TriggerComposerOutput](ctx, r, PromptTriggerComposer, input)
@@ -638,6 +649,7 @@ func (r *Runner) runPineAuthor(ctx context.Context, run *thesisRun, thesis thesi
 		input := pineInput{
 			Thesis: thesis, Trigger: trigger, Conditions: summarizeConditions(chosen),
 			CancelReasons: data.catalogOptions(cmm.CatalogTypeCancelReason), PreviousAttempt: previous,
+			JudgeFeedback: run.feedback,
 		}
 
 		decoded, raw, problems, fatal := callAgent[PineAuthorOutput](ctx, r, PromptPineAuthor, input)

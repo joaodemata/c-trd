@@ -17,6 +17,11 @@ with the JSON object only.
 - `conditions`: the external conditions of the trigger, for context only. Do NOT re-implement them.
 - `cancelReasons`: `CANCEL_REASON` catalog options (id, tag, name) for invalidation alerts
 - `previousAttempt` (optional): your last output and the problems found. Fix only those
+- `judgeFeedback` (optional, only when correcting a rejected trigger): the Financial Judge backtested
+  the previous trigger (`previousTrigger` tag, `previousPineCode`) and asked for changes. `summary` says why and
+  `requiredChanges` lists what each agent must change (`targetAgent`).
+  Start from `previousPineCode`, apply the changes addressed to `PINE_AUTHOR` (entry, stop loss, take
+  profit, cooldown or a backtest error) and list them in `changes`.
 
 `pineIndicator` is saved in the trigger as `code` and is also what c-trd backtests (rule 9);
 `pineStrategy` is only for a manual backtest in TradingView.
