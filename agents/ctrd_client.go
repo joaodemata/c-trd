@@ -325,3 +325,24 @@ type JudgeTriggerRequest struct {
 func (c *CtrdClient) JudgeTrigger(ctx context.Context, request JudgeTriggerRequest) *cmm.ErrorHandler {
 	return c.do(ctx, http.MethodPut, "/operation/agent/judge_trigger", nil, request, nil)
 }
+
+// ClaimRunRequest toma la corrida a demanda pendiente mas antigua que pidio el super usuario. nil si no hay ninguna
+func (c *CtrdClient) ClaimRunRequest(ctx context.Context) (*models.AgentRunRequestsModelType, *cmm.ErrorHandler) {
+	var data struct {
+		Request *models.AgentRunRequestsModelType `json:"request"`
+	}
+	err := c.do(ctx, http.MethodPost, "/operation/agent/claim_run_request", nil, nil, &data)
+	return data.Request, err
+}
+
+// FinishRunRequestBody body de PUT /operation/agent/finish_run_request (fv.FinishAgentRunRequestFormat)
+type FinishRunRequestBody struct {
+	IdRequest string `json:"idRequest"`
+	TagStatus string `json:"tagStatus"`
+	Error     string `json:"error,omitempty"`
+}
+
+// FinishRunRequest cierra la corrida a demanda como terminada o fallida
+func (c *CtrdClient) FinishRunRequest(ctx context.Context, body FinishRunRequestBody) *cmm.ErrorHandler {
+	return c.do(ctx, http.MethodPut, "/operation/agent/finish_run_request", nil, body, nil)
+}
