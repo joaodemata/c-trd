@@ -688,6 +688,16 @@ func CreateAgentCompanyRunController() http.HandlerFunc {
 			idProposals = append(idProposals, id)
 		}
 
+		idInstructions := make([]primitive.ObjectID, 0, len(payload.Instructions))
+		for _, idHex := range payload.Instructions {
+			id, err := cmm.ParseHexToObjectId(idHex)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			idInstructions = append(idInstructions, id)
+		}
+
 		ideas := make([]models.AgentCompanyIdea, 0, len(payload.Ideas))
 		for _, idea := range payload.Ideas {
 			ideas = append(ideas, models.AgentCompanyIdea{
@@ -734,6 +744,14 @@ func CreateAgentCompanyRunController() http.HandlerFunc {
 		if !err.IsEmtpy() {
 			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
 			return
+		}
+
+		// Las instrucciones del super usuario quedan leidas solo si la corrida termino bien; si no, las lee la siguiente.
+		// Si falla solo se registra en el log: la corrida ya quedo guardada
+		if companyRun.TagStatus == cmm.AgentRunStatusSuccess.Tag {
+			if err := services.ConsumeAgentInstructionsService(idInstructions, companyRun.ID, now); !err.IsEmtpy() {
+				log.Printf("No se marcaron las instrucciones de la corrida %s: %v", companyRun.ID.Hex(), err)
+			}
 		}
 
 		// Notificamos el memo en una go rutina. Si falla solo se registra en el log: el memo ya quedo en la corrida
@@ -1295,5 +1313,194 @@ func JudgeAgentTriggerController() http.HandlerFunc {
 		}
 
 		res.Send(http.StatusOK, "SUCCESS", "Veredicto del agente financiero guardado", "COPR028", map[string]any{"idTrigger": judgement.IDTrigger.Hex(), "decision": judgement.Decision})
+	}
+}
+
+// ---------- Agentes: instrucciones del super usuario y corridas a demanda ----------
+
+// CreateAgentInstructionController guarda una instruccion o idea del super usuario. No inicia ninguna corrida: la lee la
+// siguiente corrida de la empresa de agentes
+func CreateAgentInstructionController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.CreateAgentInstructionFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		instruction, err := models.NewAgentInstructionModel(payload.Instruction, authSession.RecordOwnerData)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		idInstruction, err := services.CreateAgentInstructionService(instruction)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusCreated, "SUCCESS", "Instruccion guardada para la siguiente corrida de la empresa", "COPR029", map[string]any{"idInstruction": idInstruction})
+	}
+}
+
+// DeleteAgentInstructionController borra una instruccion que la empresa aun no leyo
+func DeleteAgentInstructionController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		instruction, err := cmm.GetFromRequestContext[*models.AgentInstructionsModelType](r, "instruction")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.DeleteAgentInstructionService(instruction.ID, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Instruccion borrada", "COPR030", map[string]any{"idInstruction": instruction.ID.Hex()})
+	}
+}
+
+// CreateAgentRunRequestController deja pendiente una corrida a demanda (y su instruccion, si se envio). La ejecuta el
+// agent_runner del host en su siguiente consulta (-poll)
+func CreateAgentRunRequestController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.CreateAgentRunRequestFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		authSession, err := cmm.GetFromRequestContext[*models.SessionsModelType](r, "authSession")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		flow, err := cmm.GetFromRequestContext[*cmm.CatalogStatus](r, "flow")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		var instruction *models.AgentInstructionsModelType
+		var idInstruction *primitive.ObjectID
+		if payload.Instruction != "" {
+			newInstruction, err := models.NewAgentInstructionModel(payload.Instruction, authSession.RecordOwnerData)
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			instruction = &newInstruction
+			idInstruction = &newInstruction.ID
+		}
+
+		request, err := models.NewAgentRunRequestModel(*flow, idInstruction, authSession.RecordOwnerData)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		idRequest, err := services.CreateAgentRunRequestService(request, instruction)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		data := map[string]any{"idRequest": idRequest, "idInstruction": nil}
+		if idInstruction != nil {
+			data["idInstruction"] = idInstruction.Hex()
+		}
+		res.Send(http.StatusCreated, "SUCCESS", "Corrida pedida: el runner la ejecuta en los siguientes minutos", "COPR031", data)
+	}
+}
+
+// DeleteAgentRunRequestController cancela una corrida a demanda que el runner aun no tomo
+func DeleteAgentRunRequestController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		request, err := cmm.GetFromRequestContext[*models.AgentRunRequestsModelType](r, "runRequest")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.DeleteAgentRunRequestService(request.ID, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Corrida a demanda cancelada", "COPR032", map[string]any{"idRequest": request.ID.Hex()})
+	}
+}
+
+// ClaimAgentRunRequestController toma la corrida a demanda pendiente mas antigua (usuario agente, agent_runner -poll).
+// Sin pendientes responde request null
+func ClaimAgentRunRequestController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		request, found, err := services.ClaimAgentRunRequestService(time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		var claimed *models.AgentRunRequestsModelType
+		if found {
+			claimed = &request
+		}
+		res.Send(http.StatusOK, "SUCCESS", "Corrida a demanda consultada", "COPR033", map[string]any{"request": claimed})
+	}
+}
+
+// FinishAgentRunRequestController cierra la corrida a demanda que ejecuto el runner
+func FinishAgentRunRequestController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.FinishAgentRunRequestFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		request, err := cmm.GetFromRequestContext[*models.AgentRunRequestsModelType](r, "runRequest")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		// El format validate solo acepta REQUEST-DONE y REQUEST-FAILED
+		status := cmm.AgentRequestStatusDone
+		var message *string
+		if payload.TagStatus == cmm.AgentRequestStatusFailed.Tag {
+			status = cmm.AgentRequestStatusFailed
+			message = &payload.Error
+		}
+
+		err = services.FinishAgentRunRequestService(request.ID, status, message, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Corrida a demanda cerrada", "COPR034", map[string]any{"idRequest": request.ID.Hex()})
 	}
 }

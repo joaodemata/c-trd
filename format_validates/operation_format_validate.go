@@ -230,6 +230,8 @@ type CreateAgentCompanyRunFormat struct {
 	Proposals []string                    `json:"proposals" validate:"omitempty,max=20,unique,dive,mongodb"`
 	Errors    []string                    `json:"errors" validate:"omitempty,max=50,dive,max=4000"`
 	Steps     []AgentCompanyStepFormat    `json:"steps" validate:"omitempty,max=50,dive"`
+	// Instrucciones pendientes del super usuario que leyo la corrida: se marcan como leidas si termino bien
+	Instructions []string `json:"instructions" validate:"omitempty,max=20,unique,dive,mongodb"`
 }
 
 var CreateAgentCompanyRunFormatValidate = common.FormatValidateMiddleware[CreateAgentCompanyRunFormat]
@@ -242,6 +244,45 @@ type ReviewAgentProposalFormat struct {
 }
 
 var ReviewAgentProposalFormatValidate = common.FormatValidateMiddleware[ReviewAgentProposalFormat]
+
+// CreateAgentInstructionFormat instruccion o idea del super usuario para la siguiente corrida de la empresa de agentes
+type CreateAgentInstructionFormat struct {
+	Instruction string `json:"instruction" validate:"required,min=10,max=1000"`
+}
+
+var CreateAgentInstructionFormatValidate = common.FormatValidateMiddleware[CreateAgentInstructionFormat]
+
+// DeleteAgentInstructionFormat instruccion pendiente a borrar
+type DeleteAgentInstructionFormat struct {
+	IdInstruction string `json:"idInstruction" validate:"required,mongodb"`
+}
+
+var DeleteAgentInstructionFormatValidate = common.FormatValidateMiddleware[DeleteAgentInstructionFormat]
+
+// CreateAgentRunRequestFormat corrida a demanda: la empresa de agentes (con una instruccion opcional) o los agentes de
+// las tesis. El data validate rechaza la instruccion en el flujo de los agentes
+type CreateAgentRunRequestFormat struct {
+	TagFlow     string `json:"tagFlow" validate:"required,oneof=REQUEST-FLOW-COMPANY REQUEST-FLOW-AGENTS"`
+	Instruction string `json:"instruction" validate:"omitempty,min=10,max=1000"`
+}
+
+var CreateAgentRunRequestFormatValidate = common.FormatValidateMiddleware[CreateAgentRunRequestFormat]
+
+// DeleteAgentRunRequestFormat corrida a demanda pendiente a cancelar
+type DeleteAgentRunRequestFormat struct {
+	IdRequest string `json:"idRequest" validate:"required,mongodb"`
+}
+
+var DeleteAgentRunRequestFormatValidate = common.FormatValidateMiddleware[DeleteAgentRunRequestFormat]
+
+// FinishAgentRunRequestFormat cierre de la corrida a demanda que tomo el runner. error es obligatorio si fallo
+type FinishAgentRunRequestFormat struct {
+	IdRequest string `json:"idRequest" validate:"required,mongodb"`
+	TagStatus string `json:"tagStatus" validate:"required,oneof=REQUEST-DONE REQUEST-FAILED"`
+	Error     string `json:"error" validate:"required_if=TagStatus REQUEST-FAILED,max=4000"`
+}
+
+var FinishAgentRunRequestFormatValidate = common.FormatValidateMiddleware[FinishAgentRunRequestFormat]
 
 // ---------- Eliminar y revivir ----------
 
