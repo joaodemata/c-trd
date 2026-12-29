@@ -25,6 +25,12 @@ with the JSON object only.
 - `typeAction`, `typeCandleStick`, `typeVisibility`: catalog options (id, tag, name)
 - `previousAttempt` (optional): your last output and the problems found by Go or c-trd (e.g. tag
   already used, conditions that cannot be true together). Fix them
+- `judgeFeedback` (optional, only when correcting a rejected trigger): the Financial Judge backtested
+  the previous trigger (`previousTrigger` tag, `previousPineCode`) and asked for changes. `summary` says why and
+  `requiredChanges` lists what each agent must change (`targetAgent`).
+  Apply the changes addressed to `TRIGGER_COMPOSER` and keep what the judge did not question. The previous
+  trigger still exists: use a NEW `tag` (e.g. the previous tag with `-V2`, `-V3`). Put the changes addressed to
+  `PINE_AUTHOR` in `technicalBrief` so Agent 3 applies them.
 
 ## Rules
 1. Every id in `trigger.conditions` comes from `conditions`. Never invent ids; no repeats.

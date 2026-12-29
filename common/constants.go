@@ -145,8 +145,20 @@ var (
 	TransactionTypeWithdrawal = CatalogStatus{ID: mustParseObjectId("6af9aad41ab057268aa0dc23"), Tag: "TRANSACTION-WITHDRAWAL", Name: "Retiro"}
 )
 
+// Decisiones del Financial Judge sobre un trigger que espera al agente financiero (PUT /operation/agent/judge_trigger)
+const (
+	// El trigger pasa a STATUS-PENDING-FOR-APPROVE para la revision del super usuario
+	AgentJudgeDecisionApproved = "APPROVED"
+	// El trigger pasa a STATUS-NOT-APPROVED con el resumen del juez como comentario
+	AgentJudgeDecisionRejected = "REJECTED"
+	// El runner ya creo el trigger corregido: el anterior pasa a STATUS-NOT-APPROVED y la corrida apunta al nuevo
+	AgentJudgeDecisionChangesRequested = "CHANGES_REQUESTED"
+)
+
 // Agentes
 const (
+	// Triggers que esperan al agente financiero que devuelve cada consulta de la cola del juez, los mas antiguos primero
+	AgentJudgeQueueLimit = 50
 	// Tesis que toma cada corrida, las mas antiguas primero sin importar quien las creo. El resto espera a la siguiente semana
 	AgentThesesPerRun = 10
 	// Tesis que el usuario agente (la empresa de agentes) puede crear en AgentThesesQuotaWindow

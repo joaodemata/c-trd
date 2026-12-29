@@ -73,6 +73,15 @@ type AgentRunsModelType struct {
 	SchemaDB      string    `bson:"schema_db" json:"-" description:"Versionado de la Base de datos"`
 }
 
+// AgentJudgeQueueItem trigger que espera al Financial Judge con la corrida de los agentes que lo creo y su ultimo
+// backtest (GET /list/agent_judge_queue). Run es null si ninguna corrida apunta al trigger y Backtest si aun no se
+// encolo ninguno (no hay dataset de su asset y temporalidad)
+type AgentJudgeQueueItem struct {
+	Trigger  TriggersModelType      `json:"trigger"`
+	Run      *AgentRunsModelType    `json:"run"`
+	Backtest *BacktestRunsModelType `json:"backtest"`
+}
+
 // Model pointer
 var AgentRunsModel *mongo.Collection
 

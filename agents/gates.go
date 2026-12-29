@@ -4,116 +4,154 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	cmm "c_trd/common"
+	"c_trd/models"
 )
 
-// ---------- Metricas del backtest (el LLM nunca calcula numeros) ----------
+// ---------- Metricas y gates del Financial Judge (el LLM nunca calcula numeros) ----------
 
-// tradeR resultado del trade en multiplos de R (riesgo inicial = distancia entrada-stop)
-func tradeR(t Trade) float64 {
-	risk := math.Abs(t.EntryPrice - t.StopLoss)
-	if risk == 0 {
-		return 0
-	}
-	move := t.ExitPrice - t.EntryPrice
-	if !t.IsLong {
-		move = -move
-	}
-	fees := t.EntryPrice * t.FeesPct / 100
-	return (move - fees) / risk
+// Los gates miran la variante TRIGGER_ONLY del backtest (la señal del Pine sola): tiene mas operaciones que la variante
+// con condiciones, que el juez recibe completa para opinar si las condiciones agregan valor
+
+const (
+	// Score minimo para que APPROVED se mantenga
+	JudgeMinScore = 65
+	// Correcciones (CHANGES_REQUESTED) por tesis: con este numero ya hecho, otro CHANGES_REQUESTED se rechaza
+	MaxJudgeReworks = 2
+	// Parte final de las operaciones cerradas (por fecha de salida) que se mide como fuera de muestra
+	judgeOutOfSampleShare = 0.3
+	// Parte de las mejores operaciones con la que se mide la concentracion de la ganancia
+	judgeTopTradesShare = 0.1
+)
+
+// JudgeMetrics numeros que miran los gates, calculados en Go sobre la variante TRIGGER_ONLY. null si no hay
+// operaciones cerradas con que calcularlos
+type JudgeMetrics struct {
+	ClosedTrades int      `json:"closedTrades"`
+	AverageR     *float64 `json:"averageR"`
+	MaxDrawdownR *float64 `json:"maxDrawdownR"`
+	// % de la ganancia bruta en R que aportan el 10% mejor de las operaciones (redondeado hacia arriba)
+	TopTradesProfitPct *float64 `json:"topTradesProfitPct"`
+	// El ultimo 30% de las operaciones cerradas, ordenadas por salida
+	OutOfSampleTrades   int      `json:"outOfSampleTrades"`
+	OutOfSampleAverageR *float64 `json:"outOfSampleAverageR"`
 }
 
-// ComputeMetrics calcula las metricas. riskPerTradePct = % del capital arriesgado por trade
-// (curva de capital en R), years = duracion del periodo testeado, bhCAGR = CAGR del buy and hold
-func ComputeMetrics(trades []Trade, riskPerTradePct, years, bhCAGR float64) BacktestMetrics {
-	m := BacktestMetrics{Trades: len(trades), BuyAndHoldCAGRPct: bhCAGR}
-	if len(trades) == 0 {
-		return m
-	}
-
-	var wins, losses int
-	var sumWinR, sumLossR, grossWin, grossLoss, sumBars float64
-	var exitsByTime int
-	rs := make([]float64, 0, len(trades))
-	equity, peak, maxDD := 100.0, 100.0, 0.0
-
-	for _, t := range trades {
-		r := tradeR(t)
-		rs = append(rs, r)
-		sumBars += float64(t.BarsHeld)
-		if t.ExitByTime {
-			exitsByTime++
-		}
-		if r > 0 {
-			wins++
-			sumWinR += r
-			grossWin += r
-		} else {
-			losses++
-			sumLossR += r
-			grossLoss += -r
-		}
-		equity *= 1 + r*riskPerTradePct/100
-		peak = math.Max(peak, equity)
-		maxDD = math.Max(maxDD, (peak-equity)/peak*100)
-	}
-
-	n := float64(len(trades))
-	m.WinRate = float64(wins) / n * 100
-	m.ExpectancyR = (sumWinR + sumLossR) / n
-	if wins > 0 {
-		m.AvgWinR = sumWinR / float64(wins)
-	}
-	if losses > 0 {
-		m.AvgLossR = sumLossR / float64(losses)
-	}
-	if grossLoss > 0 {
-		m.ProfitFactor = grossWin / grossLoss
-	} else {
-		m.ProfitFactor = math.Inf(1)
-	}
-	m.MaxDrawdownPct = maxDD
-	m.AvgBarsHeld = sumBars / n
-	m.PctExitsByTime = float64(exitsByTime) / n * 100
-	if years > 0 && equity > 0 {
-		m.CAGRPct = (math.Pow(equity/100, 1/years) - 1) * 100
-	}
-	m.TopTradesProfitPct = topTradesShare(rs, grossWin)
-	return m
-}
-
-// topTradesShare % del beneficio bruto que aportan el 10% de los mejores trades
-func topTradesShare(rs []float64, grossWin float64) float64 {
-	if grossWin <= 0 {
-		return 0
-	}
-	sorted := append([]float64(nil), rs...)
-	sort.Sort(sort.Reverse(sort.Float64Slice(sorted)))
-	top := int(math.Ceil(float64(len(sorted)) * 0.1))
-	var sum float64
-	for i := 0; i < top; i++ {
-		if sorted[i] > 0 {
-			sum += sorted[i]
+// closedTriggerOnlyTrades operaciones cerradas de la variante TRIGGER_ONLY (con salida y resultado en R) ordenadas por
+// fecha de salida, las mismas que usa backtest.ComputeMetrics
+func closedTriggerOnlyTrades(trades []models.BacktestTrade) []models.BacktestTrade {
+	closed := []models.BacktestTrade{}
+	for _, trade := range trades {
+		if trade.Variant == cmm.BacktestVariantTriggerOnly && trade.ExitAt != nil && trade.RMultiple != nil {
+			closed = append(closed, trade)
 		}
 	}
-	return sum / grossWin * 100
+	sort.SliceStable(closed, func(i, j int) bool { return closed[i].ExitAt.Before(*closed[j].ExitAt) })
+	return closed
 }
 
-// SplitInOutOfSample separa los trades ordenados por fecha: 70% in-sample, 30% out-of-sample
-func SplitInOutOfSample(trades []Trade) (inSample, outOfSample []Trade) {
-	cut := int(float64(len(trades)) * 0.7)
-	return trades[:cut], trades[cut:]
+// ComputeJudgeMetrics metricas de la corrida para los gates. results son las metricas que guardo el backtester
+func ComputeJudgeMetrics(results models.BacktestMetrics, trades []models.BacktestTrade) JudgeMetrics {
+	metrics := JudgeMetrics{ClosedTrades: results.TradeCount, AverageR: results.AverageR, MaxDrawdownR: results.MaxDrawdownR}
+
+	closed := closedTriggerOnlyTrades(trades)
+	if len(closed) == 0 {
+		return metrics
+	}
+
+	cut := int(float64(len(closed)) * (1 - judgeOutOfSampleShare))
+	outOfSample := closed[cut:]
+	metrics.OutOfSampleTrades = len(outOfSample)
+	if len(outOfSample) > 0 {
+		var total float64
+		for _, trade := range outOfSample {
+			total += *trade.RMultiple
+		}
+		average := total / float64(len(outOfSample))
+		metrics.OutOfSampleAverageR = &average
+	}
+
+	rs := make([]float64, 0, len(closed))
+	var grossWin float64
+	for _, trade := range closed {
+		rs = append(rs, *trade.RMultiple)
+		if *trade.RMultiple > 0 {
+			grossWin += *trade.RMultiple
+		}
+	}
+	if grossWin > 0 {
+		sort.Sort(sort.Reverse(sort.Float64Slice(rs)))
+		top := int(math.Ceil(float64(len(rs)) * judgeTopTradesShare))
+		var topWin float64
+		for _, r := range rs[:top] {
+			if r > 0 {
+				topWin += r
+			}
+		}
+		share := topWin / grossWin * 100
+		metrics.TopTradesProfitPct = &share
+	}
+
+	return metrics
 }
 
-// ---------- Gates duros: si uno falla, el agente 4 no puede aprobar ----------
+// JudgeThresholds limites duros de los gates
+type JudgeThresholds struct {
+	MinClosedTrades int `json:"minClosedTrades"`
+	// Exclusivos: el promedio debe ser mayor
+	MinAverageR            float64 `json:"minAverageR"`
+	MinOutOfSampleAverageR float64 `json:"minOutOfSampleAverageR"`
+	// Inclusivos: el valor puede ser igual
+	MaxDrawdownR          float64 `json:"maxDrawdownR"`
+	MaxTopTradesProfitPct float64 `json:"maxTopTradesProfitPct"`
+}
 
-func EvaluateGates(m, oos BacktestMetrics, th Thresholds) []GateResult {
+// DefaultJudgeThresholds los limites que eligio el usuario (conjunto "lenient")
+func DefaultJudgeThresholds() JudgeThresholds {
+	return JudgeThresholds{
+		MinClosedTrades:        10,
+		MinAverageR:            0,
+		MinOutOfSampleAverageR: 0,
+		MaxDrawdownR:           15,
+		MaxTopTradesProfitPct:  70,
+	}
+}
+
+// GateResult resultado de un gate. Value es null si la metrica no se pudo calcular (el gate falla)
+type GateResult struct {
+	Name      string   `json:"name"`
+	Rule      string   `json:"rule"` // >=, > o <=
+	Threshold float64  `json:"threshold"`
+	Value     *float64 `json:"value"`
+	Passed    bool     `json:"passed"`
+}
+
+func gate(name string, rule string, threshold float64, value *float64) GateResult {
+	result := GateResult{Name: name, Rule: rule, Threshold: threshold, Value: value}
+	if value == nil {
+		return result
+	}
+	switch rule {
+	case ">=":
+		result.Passed = *value >= threshold
+	case ">":
+		result.Passed = *value > threshold
+	case "<=":
+		result.Passed = *value <= threshold
+	}
+	return result
+}
+
+// EvaluateGates aplica los limites a las metricas. Si uno falla, el juez no puede aprobar
+func EvaluateGates(m JudgeMetrics, th JudgeThresholds) []GateResult {
+	closed := float64(m.ClosedTrades)
 	return []GateResult{
-		{Name: "min_trades", Threshold: float64(th.MinTrades), Value: float64(m.Trades), Passed: m.Trades >= th.MinTrades},
-		{Name: "min_profit_factor", Threshold: th.MinProfitFactor, Value: m.ProfitFactor, Passed: m.ProfitFactor >= th.MinProfitFactor},
-		{Name: "min_expectancy_r", Threshold: th.MinExpectancyR, Value: m.ExpectancyR, Passed: m.ExpectancyR >= th.MinExpectancyR},
-		{Name: "max_drawdown_pct", Threshold: th.MaxDrawdownPct, Value: m.MaxDrawdownPct, Passed: m.MaxDrawdownPct <= th.MaxDrawdownPct},
-		{Name: "min_oos_expectancy_r", Threshold: th.MinOOSExpectancyR, Value: oos.ExpectancyR, Passed: oos.ExpectancyR >= th.MinOOSExpectancyR},
-		{Name: "max_top_trades_profit_pct", Threshold: th.MaxTopTradesProfit, Value: m.TopTradesProfitPct, Passed: m.TopTradesProfitPct <= th.MaxTopTradesProfit},
+		gate("min_closed_trades", ">=", float64(th.MinClosedTrades), &closed),
+		gate("min_average_r", ">", th.MinAverageR, m.AverageR),
+		gate("min_out_of_sample_average_r", ">", th.MinOutOfSampleAverageR, m.OutOfSampleAverageR),
+		gate("max_drawdown_r", "<=", th.MaxDrawdownR, m.MaxDrawdownR),
+		gate("max_top_trades_profit_pct", "<=", th.MaxTopTradesProfitPct, m.TopTradesProfitPct),
 	}
 }
 
@@ -126,16 +164,28 @@ func AllGatesPassed(gates []GateResult) bool {
 	return true
 }
 
-// EnforceJudgeDecision aplica la regla dura sobre la salida del agente 4:
-// con un gate fallido nunca puede quedar APPROVED, ni con score < 65
+// EnforceJudgeDecision aplica la regla dura sobre la salida del agente 4: con un gate fallido o un score menor a
+// JudgeMinScore nunca queda APPROVED (pasa a REJECTED con la razon)
 func EnforceJudgeDecision(out FinancialJudgeOutput, gates []GateResult) FinancialJudgeOutput {
 	gatesPassed := AllGatesPassed(gates)
-	lowScore := out.Score < 65
-	if out.Decision == "APPROVED" && (!gatesPassed || lowScore) {
-		out.Decision = "REJECTED"
+	lowScore := out.Score < JudgeMinScore
+	if out.Decision == cmm.AgentJudgeDecisionApproved && (!gatesPassed || lowScore) {
+		out.Decision = cmm.AgentJudgeDecisionRejected
 		out.Reasons = append(out.Reasons, JudgeReason{
 			Metric: "gates", Value: fmt.Sprintf("gates_ok=%v score=%d", gatesPassed, out.Score),
-			Impact: "NEGATIVE", Comment: "Aprobacion anulada por el backend: gate fallido o score < 65",
+			Impact: "NEGATIVE", Comment: fmt.Sprintf("Aprobacion anulada por el backend: gate fallido o score < %d", JudgeMinScore),
+		})
+	}
+	return out
+}
+
+// LimitJudgeReworks con MaxJudgeReworks correcciones ya hechas, un CHANGES_REQUESTED pasa a REJECTED
+func LimitJudgeReworks(out FinancialJudgeOutput, reworksDone int) FinancialJudgeOutput {
+	if out.Decision == cmm.AgentJudgeDecisionChangesRequested && reworksDone >= MaxJudgeReworks {
+		out.Decision = cmm.AgentJudgeDecisionRejected
+		out.Reasons = append(out.Reasons, JudgeReason{
+			Metric: "reworks", Value: fmt.Sprintf("%d", reworksDone), Impact: "NEGATIVE",
+			Comment: fmt.Sprintf("Se pidieron cambios con el limite de %d correcciones ya alcanzado: se rechaza", MaxJudgeReworks),
 		})
 	}
 	return out
