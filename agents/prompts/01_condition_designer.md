@@ -81,7 +81,10 @@ with the JSON object only.
    (e.g. FearAndGreedFear + FearAndGreedGreed, BtcDominanceAbove 60 + BtcDominanceBelow 55,
    DXY above and below the same moving average).
 14. Every condition has a `rationale` (why it raises the odds for THIS thesis) and a `directionCheck`:
-   `SUPPORTS_ACTION` or `RISK_FILTER`. A long thesis should not require euphoria (Extreme Greed).
+   `SUPPORTS_ACTION` or `RISK_FILTER`. A long thesis should not require euphoria (Extreme Greed). What
+   fits depends on the kind of action and its horizon: contrarian conditions are valid for accumulation
+   over a long horizon (a liquidity squeeze or extreme fear to accumulate risk assets) when the rationale
+   explains the mechanism; a tactical short-term entry needs the trend and the context on its side.
 15. Tags are unique, uppercase with dashes (e.g. `FNG-BELOW-25`). Names and descriptions in Spanish,
    short, matching the style of the existing conditions.
 16. If the thesis needs non-price data no registered callback covers and TradingView cannot compute
