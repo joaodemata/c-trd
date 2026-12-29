@@ -101,6 +101,35 @@ var (
 	AgentProposalStatusImplemented = CatalogStatus{ID: mustParseObjectId("6b1c395929ca7bd57ec23e5f"), Tag: "PROPOSAL-IMPLEMENTED", Name: "Implementada"}
 )
 
+// AGENT_INSTRUCTION_STATUS. Instruccion o idea del super usuario para la empresa de agentes: queda pendiente hasta que
+// una corrida de la empresa que termina bien la lee (consumida). Se crean con scripts/create_agent_request_catalogs.js
+var (
+	AgentInstructionStatusPending  = CatalogStatus{ID: mustParseObjectId("6b338e973cd2d67497d72869"), Tag: "INSTRUCTION-PENDING", Name: "Pendiente"}
+	AgentInstructionStatusConsumed = CatalogStatus{ID: mustParseObjectId("6b338e97469ca59c01b01602"), Tag: "INSTRUCTION-CONSUMED", Name: "Leida por la empresa"}
+)
+
+// AGENT_REQUEST_FLOW. Flujo que el super usuario pide ejecutar a demanda: la empresa de agentes (analistas y CEO) o los
+// agentes de las tesis (cola de tesis y Financial Judge). Se crean con scripts/create_agent_request_catalogs.js
+var (
+	AgentRequestFlowCompany = CatalogStatus{ID: mustParseObjectId("6b338e97fbb87843a26121b3"), Tag: "REQUEST-FLOW-COMPANY", Name: "Empresa de agentes"}
+	AgentRequestFlowAgents  = CatalogStatus{ID: mustParseObjectId("6b338e97e772d9f43611a836"), Tag: "REQUEST-FLOW-AGENTS", Name: "Agentes de las tesis"}
+)
+
+// AgentRequestFlows flujos por tag, para construir el modelo a partir del tag que envia el super usuario
+var AgentRequestFlows = map[string]CatalogStatus{
+	AgentRequestFlowCompany.Tag: AgentRequestFlowCompany,
+	AgentRequestFlowAgents.Tag:  AgentRequestFlowAgents,
+}
+
+// AGENT_REQUEST_STATUS. Pedido de corrida a demanda: la API lo deja pendiente y el agent_runner (cron del host con
+// -poll) lo toma, lo ejecuta y lo cierra. Se crean con scripts/create_agent_request_catalogs.js
+var (
+	AgentRequestStatusPending = CatalogStatus{ID: mustParseObjectId("6b338e9795e786fa05262ab6"), Tag: "REQUEST-PENDING", Name: "Pendiente"}
+	AgentRequestStatusRunning = CatalogStatus{ID: mustParseObjectId("6b338e97b22e8edb74568bb2"), Tag: "REQUEST-RUNNING", Name: "En ejecucion"}
+	AgentRequestStatusDone    = CatalogStatus{ID: mustParseObjectId("6b338e9709385e195cdbc017"), Tag: "REQUEST-DONE", Name: "Terminada"}
+	AgentRequestStatusFailed  = CatalogStatus{ID: mustParseObjectId("6b338e978bdc37b97564f23b"), Tag: "REQUEST-FAILED", Name: "Fallida"}
+)
+
 // BACKTEST_RUN_STATUS. Corrida de backtest de un trigger: la API la deja en cola y el binario cmd/backtester la toma,
 // la ejecuta y la cierra. Se crean con scripts/create_backtest_catalogs.js
 var (
@@ -166,6 +195,13 @@ const (
 	// Ventana del cupo de tesis del usuario agente. Es un dia menor que la semana: las tesis del jueves pasado se crearon
 	// minutos despues del inicio de la corrida y con 7 dias exactos seguirian ocupando el cupo de la siguiente
 	AgentThesesQuotaWindow = 6 * 24 * time.Hour
+	// Corridas a demanda que el super usuario puede pedir en AgentRunRequestsWindow (protege el uso del plan de Claude)
+	AgentRunRequestsPerDay = 5
+	AgentRunRequestsWindow = 24 * time.Hour
+	// Un pedido en REQUEST-RUNNING por mas de este tiempo se da por fallido (la corrida dura como maximo 6 horas)
+	AgentRunRequestTimeout = 7 * time.Hour
+	// Instrucciones pendientes que puede haber a la vez: todas van en el snapshot de la empresa sin recortarse
+	AgentInstructionsMaxPending = 10
 	// Una tesis en PROCESSING por mas de este tiempo se considera abandonada (el runner fallo) y se vuelve a tomar
 	AgentThesisClaimTimeout = 12 * time.Hour
 	// Limites de los listados del snapshot de los agentes: oportunidades cerradas que se resumen y elementos de cada
@@ -195,23 +231,26 @@ var (
 
 // Valores de type_catalog en la coleccion catalogs
 const (
-	CatalogTypeGenericStatus       = "GENERIC_STATUS"
-	CatalogTypeOpportunityStatus   = "OPPORTUNITY_STATUS"
-	CatalogTypeAction              = "TYPE_ACTION"
-	CatalogTypeAsset               = "TYPE_ASSET"
-	CatalogTypeCandleStick         = "TYPE_CANDLE_STICK"
-	CatalogTypeCancelReason        = "CANCEL_REASON"
-	CatalogTypeCondition           = "TYPE_CONDITION"
-	CatalogTypeUserPrivileges      = "USER_PRIVILEGES"
-	CatalogTypeVisibility          = "TYPE_VISIBILITY"
-	CatalogTypeAgentThesisStatus   = "AGENT_THESIS_STATUS"
-	CatalogTypeAgentRunStatus      = "AGENT_RUN_STATUS"
-	CatalogTypeTransaction         = "TYPE_TRANSACTION"
-	CatalogTypeBacktestRunStatus   = "BACKTEST_RUN_STATUS"
-	CatalogTypeNotification        = "TYPE_NOTIFICATION"
-	CatalogTypeNotificationStatus  = "NOTIFICATION_STATUS"
-	CatalogTypeAgentProposalType   = "AGENT_PROPOSAL_TYPE"
-	CatalogTypeAgentProposalStatus = "AGENT_PROPOSAL_STATUS"
+	CatalogTypeGenericStatus          = "GENERIC_STATUS"
+	CatalogTypeOpportunityStatus      = "OPPORTUNITY_STATUS"
+	CatalogTypeAction                 = "TYPE_ACTION"
+	CatalogTypeAsset                  = "TYPE_ASSET"
+	CatalogTypeCandleStick            = "TYPE_CANDLE_STICK"
+	CatalogTypeCancelReason           = "CANCEL_REASON"
+	CatalogTypeCondition              = "TYPE_CONDITION"
+	CatalogTypeUserPrivileges         = "USER_PRIVILEGES"
+	CatalogTypeVisibility             = "TYPE_VISIBILITY"
+	CatalogTypeAgentThesisStatus      = "AGENT_THESIS_STATUS"
+	CatalogTypeAgentRunStatus         = "AGENT_RUN_STATUS"
+	CatalogTypeTransaction            = "TYPE_TRANSACTION"
+	CatalogTypeBacktestRunStatus      = "BACKTEST_RUN_STATUS"
+	CatalogTypeNotification           = "TYPE_NOTIFICATION"
+	CatalogTypeNotificationStatus     = "NOTIFICATION_STATUS"
+	CatalogTypeAgentProposalType      = "AGENT_PROPOSAL_TYPE"
+	CatalogTypeAgentProposalStatus    = "AGENT_PROPOSAL_STATUS"
+	CatalogTypeAgentInstructionStatus = "AGENT_INSTRUCTION_STATUS"
+	CatalogTypeAgentRequestFlow       = "AGENT_REQUEST_FLOW"
+	CatalogTypeAgentRequestStatus     = "AGENT_REQUEST_STATUS"
 )
 
 // Formatos de respuesta de las APIs (response_format de la coleccion apis). Cada callback declara

@@ -90,6 +90,25 @@ type ListAgentProposalsFormat struct {
 // Se inyecta en "filters" porque "payload" lo ocupa la paginacion
 var ListAgentProposalsFormatValidate = common.FormatValidateMiddlewareWithKey[ListAgentProposalsFormat]("filters")
 
+// ListAgentInstructionsFormat filtros propios del listado de instrucciones del super usuario, se concatena con
+// cmm.PaginationFormatValidate
+type ListAgentInstructionsFormat struct {
+	TagStatus string `json:"tagStatus" in:"query" validate:"omitempty,oneof=INSTRUCTION-PENDING INSTRUCTION-CONSUMED"`
+}
+
+// Se inyecta en "filters" porque "payload" lo ocupa la paginacion
+var ListAgentInstructionsFormatValidate = common.FormatValidateMiddlewareWithKey[ListAgentInstructionsFormat]("filters")
+
+// ListAgentRunRequestsFormat filtros propios del listado de corridas a demanda, se concatena con
+// cmm.PaginationFormatValidate
+type ListAgentRunRequestsFormat struct {
+	TagStatus string `json:"tagStatus" in:"query" validate:"omitempty,oneof=REQUEST-PENDING REQUEST-RUNNING REQUEST-DONE REQUEST-FAILED"`
+	TagFlow   string `json:"tagFlow" in:"query" validate:"omitempty,oneof=REQUEST-FLOW-COMPANY REQUEST-FLOW-AGENTS"`
+}
+
+// Se inyecta en "filters" porque "payload" lo ocupa la paginacion
+var ListAgentRunRequestsFormatValidate = common.FormatValidateMiddlewareWithKey[ListAgentRunRequestsFormat]("filters")
+
 // ListPortfolioTransactionsFormat portfolio y filtros propios del listado de transacciones, se concatena con
 // cmm.PaginationFormatValidate (startDate y endDate filtran por la fecha de ejecucion)
 type ListPortfolioTransactionsFormat struct {

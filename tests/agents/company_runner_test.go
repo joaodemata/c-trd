@@ -15,6 +15,7 @@ import (
 	"c_trd/agents"
 	cmm "c_trd/common"
 	fv "c_trd/format_validates"
+	"c_trd/models"
 	"c_trd/tests/testutil"
 )
 
@@ -26,6 +27,8 @@ type companyCtrd struct {
 	runs         []agents.CompanyRunRequest
 	rejectThesis bool
 	failPath     string
+	// Instrucciones pendientes del super usuario que se sirven en el historial
+	instructions []models.AgentHistoryInstruction
 }
 
 func (f *companyCtrd) handler(t *testing.T) http.Handler {
@@ -33,6 +36,9 @@ func (f *companyCtrd) handler(t *testing.T) http.Handler {
 	now := time.Now().UTC()
 	for i := range snapshot.History.Theses {
 		snapshot.History.Theses[i].CreatedDate = now.AddDate(0, 0, -1)
+	}
+	if f.instructions != nil {
+		snapshot.History.Instructions = f.instructions
 	}
 
 	lists := map[string]map[string]any{
@@ -377,5 +383,28 @@ func TestRunCompanyCtrdFails(t *testing.T) {
 			_, err := company.RunCompany(context.Background())
 			testutil.RequireTrackingCode(t, err, "AGCLIE005")
 		})
+	}
+}
+
+// TestRunCompanyInstructions: la corrida informa las instrucciones pendientes que leyeron los agentes y les llegan en el
+// snapshot
+func TestRunCompanyInstructions(t *testing.T) {
+	t.Parallel()
+
+	instructions := []models.AgentHistoryInstruction{
+		{ID: fakeIDThesis, Instruction: "Estudiar el oro como cobertura", CreatedDate: time.Now().UTC()},
+		{ID: fakeIDTrigger, Instruction: "Revisar si el petroleo sigue en rango", CreatedDate: time.Now().UTC()},
+	}
+	fake := &companyCtrd{instructions: instructions}
+	company, llm, _ := newCompany(t, fake)
+	_, err := company.RunCompany(context.Background())
+	testutil.RequireEmptyError(t, err)
+
+	run := requireRun(t, fake, cmm.AgentRunStatusSuccess)
+	if !slices.Equal(run.Instructions, []string{fakeIDThesis, fakeIDTrigger}) {
+		t.Errorf("instrucciones = %v", run.Instructions)
+	}
+	if ceo := llm.inputs[agents.RoleCeo]; len(ceo) != 1 || !strings.Contains(ceo[0], "Estudiar el oro como cobertura") {
+		t.Errorf("el CEO no recibio las instrucciones")
 	}
 }

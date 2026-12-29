@@ -23,6 +23,10 @@
 // financiero y, si pide cambios, los agentes corrigen el trigger. Si las tesis se detienen (ej: se acabo el plan de
 // Claude) la fase no corre
 //
+// Con -poll ejecuta la corrida a demanda pendiente mas antigua que pidio el super usuario (POST
+// /operation/create/agent_run_request): la empresa de agentes o los agentes de las tesis con la fase del juez. Lo lanza
+// el cron del host cada pocos minutos; si no hay ninguna pendiente termina sin llamar a Claude y sin escribir en el log
+//
 // Con -snapshot-only solo arma el snapshot de la empresa de agentes, lo imprime en JSON por la salida estandar y
 // termina sin tocar la cola de tesis ni llamar a Claude (sirve para revisar que datos veran los agentes)
 package main
@@ -46,6 +50,7 @@ func main() {
 	skipCompany := flag.Bool("skip-company", false, "procesa las tesis sin correr la empresa de agentes")
 	dryRun := flag.Bool("dry-run", false, "corre la empresa de agentes sin crear nada e imprime sus salidas")
 	judgeOnly := flag.Bool("judge-only", false, "corre solo la fase del Financial Judge")
+	poll := flag.Bool("poll", false, "ejecuta la corrida a demanda pendiente mas antigua y termina")
 	judgeWait := flag.Duration("judge-wait", agents.DefaultJudgeWait, "espera maxima de los backtests en cola en la fase del juez")
 	flag.Parse()
 	if *skipCompany && (*companyOnly || *dryRun) {
@@ -53,6 +58,9 @@ func main() {
 	}
 	if *judgeOnly && (*companyOnly || *dryRun || *skipCompany) {
 		log.Fatal("[AGENTS] -judge-only no se puede usar con -company-only, -dry-run ni -skip-company")
+	}
+	if *poll && (*companyOnly || *dryRun || *skipCompany || *judgeOnly || *snapshotOnly) {
+		log.Fatal("[AGENTS] -poll no se puede usar con otros modos")
 	}
 	if *judgeWait <= 0 {
 		log.Fatal("[AGENTS] -judge-wait debe ser mayor a 0")
@@ -89,13 +97,17 @@ func main() {
 	err := cmm.NewEmptyErrorHandler()
 
 	runner := agents.Runner{Client: client, LLM: llm, MaxAttempts: maxAttempts, JudgeWait: *judgeWait}
+	webLLM := llm
+	webLLM.AllowedTools = []string{"WebSearch"}
+	webLLM.MaxTurns = agents.WebSearchMaxTurns
+	company := agents.Company{Client: client, LLM: llm, WebLLM: webLLM, MaxAttempts: maxAttempts, DryRun: *dryRun}
+
+	if *poll {
+		pollRequest(ctx, client, &company, &runner)
+		return
+	}
 
 	if !*skipCompany && !*judgeOnly {
-		webLLM := llm
-		webLLM.AllowedTools = []string{"WebSearch"}
-		webLLM.MaxTurns = agents.WebSearchMaxTurns
-		company := agents.Company{Client: client, LLM: llm, WebLLM: webLLM, MaxAttempts: maxAttempts, DryRun: *dryRun}
-
 		var result agents.CompanyResult
 		result, err = company.RunCompany(ctx)
 		if *dryRun {
@@ -123,6 +135,21 @@ func main() {
 		log.Fatalf("[AGENTS] Corrida detenida (%s): %s", err.TrackingCode, err.Message)
 	}
 	log.Println("[AGENTS] Corrida terminada")
+}
+
+// pollRequest ejecuta la corrida a demanda pendiente mas antigua y cierra la sesion. Sin pendientes no escribe en el log
+func pollRequest(ctx context.Context, client *agents.CtrdClient, company *agents.Company, runner *agents.Runner) {
+	requests := agents.RequestRunner{Client: client, Company: company, Runner: runner}
+	found, err := requests.Poll(ctx)
+	if errLogout := client.Logout(context.Background()); !errLogout.IsEmtpy() {
+		log.Printf("[AGENTS] Logout fallo: %s", errLogout.Message)
+	}
+	if !err.IsEmtpy() {
+		log.Fatalf("[AGENTS] Corrida a demanda detenida (%s): %s", err.TrackingCode, err.Message)
+	}
+	if found {
+		log.Println("[AGENTS] Corrida a demanda terminada")
+	}
 }
 
 // printSnapshot arma el snapshot, lo imprime en JSON y cierra la sesion
