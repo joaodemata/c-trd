@@ -1770,7 +1770,10 @@ func GetBacktestDatasetsService(Limit int, Page int, Search string, IdAsset prim
 	opts := options.Find().
 		SetSkip(int64((Page - 1) * Limit)).
 		SetLimit(int64(Limit)).
-		SetSort(bson.D{{Key: "last_updated_at", Value: -1}, {Key: "_id", Value: -1}})
+		SetSort(bson.D{{Key: "last_updated_at", Value: -1}, {Key: "_id", Value: -1}}).
+		// Sin los huecos: en mercados con sesiones hay uno por noche/fin de semana (miles por dataset) y hacian lento el
+		// listado. El listado los devuelve vacios
+		SetProjection(bson.M{"gaps": 0})
 
 	cursor, err := models.BacktestDatasetsModel.Find(ctx, filter, opts)
 	if err != nil {
@@ -1780,6 +1783,9 @@ func GetBacktestDatasetsService(Limit int, Page int, Search string, IdAsset prim
 
 	if err = cursor.All(ctx, &result); err != nil {
 		return result, 0, cmm.NewErrorHandler(err, "Error decodificando los datasets", cmm.LevelDatabase, "SLISE065")
+	}
+	for i := range result {
+		result[i].Gaps = []models.BacktestGap{}
 	}
 
 	return result, totalDocs, cmm.NewEmptyErrorHandler()
