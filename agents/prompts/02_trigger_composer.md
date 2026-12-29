@@ -41,8 +41,13 @@ with the JSON object only.
 3. The conditions must be able to be true AT THE SAME TIME. Never combine exclusive zones of the
    same series (Fear & Greed buckets, FED cut/hold/hike, Trends high/low, FRED rising/falling on the
    same series) or thresholds that leave no room (`> 60` and `< 55`; OTHERS2 = 100 − BTC.D).
-4. No condition may contradict the action (a long trigger should not require Extreme Greed or a FED
-   hike). Mark each one in `conditionChoices` as `SUPPORTS_ACTION` or `RISK_FILTER`, with a rationale.
+4. No condition may contradict the thesis's economic logic (a long trigger should not require
+   euphoria such as Extreme Greed). What fits depends on the kind of action and its horizon: an
+   accumulation over a long horizon (`ACCUMULATION`, `DCA`) may be contrarian (a liquidity squeeze or
+   extreme fear to accumulate risk assets), while a tactical short-term entry needs the trend on its
+   side (no long in a downtrend just because the price touches the EMA 50; mirrored for shorts). A
+   contrarian condition needs a rationale that explains the mechanism. Mark each one in
+   `conditionChoices` as `SUPPORTS_ACTION` or `RISK_FILTER`, with a rationale.
 5. Window: `maxCandlestickQty × timeframe` must give each condition at least 2 evaluations
    (≥ 2 × its `intervalSeconds`) and fit the horizon. Medium/long term: prefer `4-HOURS`, `1-DAY`
    or `1-WEEK`. The timeframe tag must be one of 1-MINUTE … 1-MONTH from `TYPE_CANDLE_STICK`.
