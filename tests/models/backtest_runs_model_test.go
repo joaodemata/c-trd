@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,60 @@ func TestNewBacktestRunModel(t *testing.T) {
 	}
 	if run.Conditions == nil || run.Trades == nil || run.Results != nil || run.StartedAt != nil || run.Error != nil {
 		t.Errorf("resultado inicial = conditions %v trades %v results %v", run.Conditions, run.Trades, run.Results)
+	}
+}
+
+func TestBacktestTriggerProblems(t *testing.T) {
+	t.Parallel()
+
+	idAsset := primitive.NewObjectID()
+	idTimeframe := primitive.NewObjectID()
+	dataset := models.BacktestDatasetsModelType{IDAsset: idAsset, TagAsset: "BTC", IDCandlestickTimeframe: idTimeframe, TagCandlestickTimeframe: "1-DAY"}
+	code := "//@version=6\nindicator(\"x\")"
+	blank := "   "
+	valid := models.TriggersModelType{Tag: "BTC-EMA", IDAsset: idAsset, IDCandlestickTimeframe: idTimeframe, TagAction: cmm.ActionTagBuy, MaxCandlestickQty: 5, PineCode: &code}
+
+	tests := []struct {
+		name   string
+		change func(*models.TriggersModelType)
+		want   string
+	}{
+		{"valido", func(*models.TriggersModelType) {}, ""},
+		{"otro asset", func(tr *models.TriggersModelType) { tr.IDAsset = primitive.NewObjectID(); tr.TagAsset = "ETH" }, "el trigger es de ETH y el dataset de BTC"},
+		{"otra temporalidad", func(tr *models.TriggersModelType) {
+			tr.IDCandlestickTimeframe = primitive.NewObjectID()
+			tr.TagCandlestickTimeframe = "4-HOURS"
+		}, "el trigger es de velas 4-HOURS"},
+		{"sin pine_code", func(tr *models.TriggersModelType) { tr.PineCode = nil }, "no tiene pine_code"},
+		{"pine_code en blanco", func(tr *models.TriggersModelType) { tr.PineCode = &blank }, "no tiene pine_code"},
+		{"accion sin sentido", func(tr *models.TriggersModelType) { tr.TagAction = "ACTION-HOLD" }, "no tiene un sentido de compra o venta"},
+		{"sin velas", func(tr *models.TriggersModelType) { tr.MaxCandlestickQty = 0 }, "max_candlestick_qty debe ser al menos 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			trigger := valid
+			tt.change(&trigger)
+			problems := models.BacktestTriggerProblems(trigger, dataset)
+			if tt.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("problemas = %v, se esperaba ninguno", problems)
+				}
+				return
+			}
+			if len(problems) != 1 || !strings.Contains(problems[0], tt.want) {
+				t.Errorf("problemas = %v, se esperaba uno con %q", problems, tt.want)
+			}
+		})
+	}
+}
+
+func TestAgentBacktestSettings(t *testing.T) {
+	t.Parallel()
+
+	settings := models.AgentBacktestSettings()
+	if settings.FeeBps != cmm.AgentBacktestFeeBps || settings.SlippageBps != cmm.AgentBacktestSlippageBps || settings.ConditionSource != cmm.BacktestConditionSourceAuto {
+		t.Errorf("settings = %+v", settings)
 	}
 }
 

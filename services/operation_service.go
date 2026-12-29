@@ -1293,7 +1293,8 @@ func ReviewTriggerService(idTrigger primitive.ObjectID, approve bool, idConditio
 	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
 	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
 		// A. El trigger
-		filter := bson.M{"_id": idTrigger, "tag_status": cmm.GenericStatusPendingForApprove.Tag, "logical_delete": false}
+		pending := []string{cmm.GenericStatusPendingFinancialAgent.Tag, cmm.GenericStatusPendingForApprove.Tag}
+		filter := bson.M{"_id": idTrigger, "tag_status": bson.M{"$in": pending}, "logical_delete": false}
 		set := reviewSet(approve, cmm.GenericStatusActive, now)
 		result, errUpdate := models.TriggersModel.UpdateOne(sessCtx, filter, bson.M{"$set": set})
 		if errUpdate != nil {
@@ -2210,6 +2211,71 @@ func CreateBacktestRunsService(runs []models.BacktestRunsModelType) ([]string, *
 		ids = append(ids, run.ID.Hex())
 	}
 	return ids, cmm.NewEmptyErrorHandler()
+}
+
+// QueueAgentTriggerBacktestService encola la corrida del trigger que acaba de crear un agente sobre el dataset de su
+// asset y temporalidad, con los costos de models.AgentBacktestSettings. Retorna el id de la corrida, "" si no hay
+// dataset o el trigger no se puede simular (se encolara al subir el dataset)
+func QueueAgentTriggerBacktestService(trigger models.TriggersModelType, owner models.RecordOwnerData) (string, *cmm.ErrorHandler) {
+	dataset, err := GetBacktestDatasetByAssetTimeframeService(trigger.IDAsset, trigger.IDCandlestickTimeframe)
+	if !err.IsEmtpy() {
+		return "", err
+	}
+	if dataset.ID.IsZero() {
+		return "", cmm.NewEmptyErrorHandler()
+	}
+
+	problems := models.BacktestTriggerProblems(trigger, dataset)
+	if len(problems) > 0 {
+		log.Printf("[BACKTEST] El trigger %s no se encola: %s", trigger.Tag, strings.Join(problems, "; "))
+		return "", cmm.NewEmptyErrorHandler()
+	}
+
+	run, err := models.NewBacktestRunModel(dataset, trigger, PineCodeSha256Service(trigger.PineCode), models.AgentBacktestSettings(), owner)
+	if !err.IsEmtpy() {
+		return "", err
+	}
+
+	idRuns, err := CreateBacktestRunsService([]models.BacktestRunsModelType{run})
+	if !err.IsEmtpy() {
+		return "", err
+	}
+	return idRuns[0], cmm.NewEmptyErrorHandler()
+}
+
+// QueuePendingAgentBacktestsService encola, sobre el archivo actual del dataset, las corridas de los triggers de los
+// agentes que esperan al Financial Judge con su asset y temporalidad y que no tienen una corrida que sirva
+// (GetTriggersAwaitingBacktestService). Retorna los ids de las corridas encoladas
+func QueuePendingAgentBacktestsService(idDataset primitive.ObjectID, owner models.RecordOwnerData) ([]string, *cmm.ErrorHandler) {
+	dataset, err := GetBacktestDatasetService(idDataset)
+	if !err.IsEmtpy() {
+		return []string{}, err
+	}
+	if dataset.ID.IsZero() {
+		return []string{}, cmm.NewErrorHandler(fmt.Errorf("dataset %s", idDataset.Hex()), "El dataset no existe", cmm.LevelError, "SOPRE150")
+	}
+
+	triggers, err := GetTriggersAwaitingBacktestService(dataset)
+	if !err.IsEmtpy() {
+		return []string{}, err
+	}
+
+	runs := make([]models.BacktestRunsModelType, 0, len(triggers))
+	for _, trigger := range triggers {
+		problems := models.BacktestTriggerProblems(trigger, dataset)
+		if len(problems) > 0 {
+			log.Printf("[BACKTEST] El trigger %s no se encola: %s", trigger.Tag, strings.Join(problems, "; "))
+			continue
+		}
+
+		run, err := models.NewBacktestRunModel(dataset, trigger, PineCodeSha256Service(trigger.PineCode), models.AgentBacktestSettings(), owner)
+		if !err.IsEmtpy() {
+			return []string{}, err
+		}
+		runs = append(runs, run)
+	}
+
+	return CreateBacktestRunsService(runs)
 }
 
 // FailStaleBacktestRunsService marca fallidas las corridas en ejecucion por mas de BacktestRunClaimTimeout: el binario

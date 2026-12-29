@@ -761,7 +761,8 @@ func ReviewTriggerDataValidate(next http.Handler) http.Handler {
 			res.Error("FAIL", "El trigger enviado no existe", "DVOPR041", payload.IdTrigger, cmm.NewEmptyErrorHandler())
 			return
 		}
-		if trigger.TagStatus != cmm.GenericStatusPendingForApprove.Tag {
+		// El super usuario puede revisarlo tambien antes del veredicto del Financial Judge
+		if !models.IsTriggerPendingReview(trigger.TagStatus) {
 			res.Error("FAIL", "El trigger no esta pendiente de aprobacion", "DVOPR042", trigger.TagStatus, cmm.NewEmptyErrorHandler())
 			return
 		}
@@ -1505,8 +1506,11 @@ func CreateBacktestRunsDataValidate(next http.Handler) http.Handler {
 				return
 			}
 
-			triggerProblems := backtestTriggerProblems(idTriggerHex, trigger, dataset)
-			problems = append(problems, triggerProblems...)
+			if trigger.ID.IsZero() {
+				problems = append(problems, fmt.Sprintf("%s: el trigger no existe", idTriggerHex))
+			} else {
+				problems = append(problems, models.BacktestTriggerProblems(trigger, dataset)...)
+			}
 			triggers = append(triggers, trigger)
 		}
 
@@ -1519,29 +1523,4 @@ func CreateBacktestRunsDataValidate(next http.Handler) http.Handler {
 		r = cmm.SetInRequestContext(r, "triggers", triggers)
 		next.ServeHTTP(w, r)
 	})
-}
-
-// backtestTriggerProblems problemas para simular el trigger con el dataset, [] si no tiene
-func backtestTriggerProblems(idTriggerHex string, trigger models.TriggersModelType, dataset models.BacktestDatasetsModelType) []string {
-	if trigger.ID.IsZero() {
-		return []string{fmt.Sprintf("%s: el trigger no existe", idTriggerHex)}
-	}
-
-	problems := []string{}
-	if trigger.IDAsset != dataset.IDAsset {
-		problems = append(problems, fmt.Sprintf("%s: el trigger es de %s y el dataset de %s", trigger.Tag, trigger.TagAsset, dataset.TagAsset))
-	}
-	if trigger.IDCandlestickTimeframe != dataset.IDCandlestickTimeframe {
-		problems = append(problems, fmt.Sprintf("%s: el trigger es de velas %s y el dataset de %s", trigger.Tag, trigger.TagCandlestickTimeframe, dataset.TagCandlestickTimeframe))
-	}
-	if trigger.PineCode == nil || strings.TrimSpace(*trigger.PineCode) == "" {
-		problems = append(problems, fmt.Sprintf("%s: el trigger no tiene pine_code, sus señales salen de ejecutarlo", trigger.Tag))
-	}
-	if _, known := cmm.ActionIsLong[trigger.TagAction]; !known {
-		problems = append(problems, fmt.Sprintf("%s: la accion %s no tiene un sentido de compra o venta conocido", trigger.Tag, trigger.TagAction))
-	}
-	if trigger.MaxCandlestickQty < 1 {
-		problems = append(problems, fmt.Sprintf("%s: max_candlestick_qty debe ser al menos 1", trigger.Tag))
-	}
-	return problems
 }

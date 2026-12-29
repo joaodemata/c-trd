@@ -70,6 +70,13 @@ var TriggersModel *mongo.Collection
 
 // Helpers
 
+// IsTriggerPendingReview indica si el trigger es de un agente y todavia no lo revisa el super usuario: espera al
+// Financial Judge (STATUS-PENDING-FINANCIAL-AGENT) o la aprobacion (STATUS-PENDING-FOR-APPROVE). El hook no lo dispara
+// y el super usuario puede aprobarlo o rechazarlo en cualquiera de los dos
+func IsTriggerPendingReview(tagStatus string) bool {
+	return tagStatus == cmm.GenericStatusPendingFinancialAgent.Tag || tagStatus == cmm.GenericStatusPendingForApprove.Tag
+}
+
 // TriggerReferenceRoot retorna la raiz de la cadena de versiones para el trigger que reemplaza a previous:
 // si previous ya viene de otro trigger se reutiliza su raiz, si no previous es la raiz
 func TriggerReferenceRoot(previous TriggersModelType) primitive.ObjectID {
@@ -156,11 +163,12 @@ func NewTriggerModel(
 		LogicalDelete: false,
 	}
 
-	// Lo crea un agente: el hook no lo dispara hasta que el super usuario lo apruebe
+	// Lo crea un agente: espera el veredicto del Financial Judge sobre su backtest y despues la aprobacion del super
+	// usuario. El hook no lo dispara mientras tanto
 	if IsAgentOwner(owner) {
-		trigger.IDStatus = cmm.GenericStatusPendingForApprove.ID
-		trigger.TagStatus = cmm.GenericStatusPendingForApprove.Tag
-		trigger.Status = cmm.GenericStatusPendingForApprove.Name
+		trigger.IDStatus = cmm.GenericStatusPendingFinancialAgent.ID
+		trigger.TagStatus = cmm.GenericStatusPendingFinancialAgent.Tag
+		trigger.Status = cmm.GenericStatusPendingFinancialAgent.Name
 	}
 
 	if opts != nil {
