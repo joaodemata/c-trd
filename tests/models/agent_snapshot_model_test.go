@@ -378,3 +378,19 @@ func TestNewAgentTriggerPerformancesAllVersionsDeleted(t *testing.T) {
 		t.Errorf("rendimiento = %+v, se esperaba la version NEW con 2 versiones", performances)
 	}
 }
+
+func TestNewAgentHistoryInstructions(t *testing.T) {
+	t.Parallel()
+
+	// El historial nace con la lista vacia (no null) y el controller agrega las pendientes en el orden recibido
+	if history := models.NewAgentHistory(nil, nil, nil); history.Instructions == nil || len(history.Instructions) != 0 {
+		t.Errorf("instrucciones = %v, se esperaba la lista vacia", history.Instructions)
+	}
+
+	first := models.AgentInstructionsModelType{ID: primitive.NewObjectID(), Instruction: "Revisar el oro", CreatedDate: snapshotNow.Add(-time.Hour)}
+	second := models.AgentInstructionsModelType{ID: primitive.NewObjectID(), Instruction: "Mirar el petroleo", CreatedDate: snapshotNow}
+	got := models.NewAgentHistoryInstructions([]models.AgentInstructionsModelType{first, second})
+	if len(got) != 2 || got[0].ID != first.ID.Hex() || got[1].Instruction != second.Instruction || !got[0].CreatedDate.Equal(first.CreatedDate) {
+		t.Errorf("instrucciones = %+v", got)
+	}
+}

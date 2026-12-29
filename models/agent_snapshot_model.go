@@ -493,11 +493,33 @@ type AgentHistoryProposal struct {
 	CreatedDate   time.Time `json:"createdDate"`
 }
 
-// AgentHistory historial de la empresa de agentes en la ventana, lo mas reciente primero
+// AgentHistoryInstruction instruccion o idea pendiente del super usuario para la empresa
+type AgentHistoryInstruction struct {
+	ID          string    `json:"id"`
+	Instruction string    `json:"instruction"`
+	CreatedDate time.Time `json:"createdDate"`
+}
+
+// AgentHistory historial de la empresa de agentes en la ventana, lo mas reciente primero. Instructions son las
+// instrucciones pendientes del super usuario (las mas antiguas primero) y nunca se recortan
 type AgentHistory struct {
-	Theses    []AgentHistoryThesis   `json:"theses"`
-	Runs      []AgentHistoryRun      `json:"runs"`
-	Proposals []AgentHistoryProposal `json:"proposals"`
+	Theses       []AgentHistoryThesis      `json:"theses"`
+	Runs         []AgentHistoryRun         `json:"runs"`
+	Proposals    []AgentHistoryProposal    `json:"proposals"`
+	Instructions []AgentHistoryInstruction `json:"instructions"`
+}
+
+// NewAgentHistoryInstructions instrucciones pendientes compactas para el snapshot, en el orden en que llegan
+func NewAgentHistoryInstructions(instructions []AgentInstructionsModelType) []AgentHistoryInstruction {
+	result := make([]AgentHistoryInstruction, 0, len(instructions))
+	for _, instruction := range instructions {
+		result = append(result, AgentHistoryInstruction{
+			ID:          instruction.ID.Hex(),
+			Instruction: instruction.Instruction,
+			CreatedDate: instruction.CreatedDate,
+		})
+	}
+	return result
 }
 
 // NewAgentHistoryThesis tesis compacta para el snapshot
@@ -577,6 +599,8 @@ func NewAgentHistory(theses []AgentThesesModelType, runs []AgentRunsModelType, p
 		Theses:    make([]AgentHistoryThesis, 0, len(theses)),
 		Runs:      make([]AgentHistoryRun, 0, len(runs)),
 		Proposals: make([]AgentHistoryProposal, 0, len(proposals)),
+		// El controller agrega las instrucciones pendientes
+		Instructions: []AgentHistoryInstruction{},
 	}
 	for _, thesis := range theses {
 		history.Theses = append(history.Theses, NewAgentHistoryThesis(thesis))

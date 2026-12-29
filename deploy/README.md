@@ -322,6 +322,43 @@ stops after 6 hours; the theses it did not finish go back to the queue:
 0 20 * * 4 /opt/ctrd/agents/run_agents.sh prod
 ```
 
+**On-demand runs** (super user, from the frontend or the API). Besides the Thursday run, the super user can:
+
+- Leave an **instruction or idea for the company** without starting anything:
+  `POST /operation/create/agent_instruction` (`instruction`, 10–1000 characters). The next company run
+  (Thursday or on demand) reads every pending instruction in `snapshot.history.instructions` as
+  context and the CEO says in the memo what it did with each one. They are marked
+  `INSTRUCTION-CONSUMED` (with `idCompanyRun`) only when that company run ends in `RUN-SUCCESS`. At
+  most 10 pending at a time; list them with `GET /list/agent_instructions` and remove a pending one with
+  `PUT /operation/delete/agent_instruction`.
+- **Run a flow now**: `POST /operation/create/agent_run_request` with `tagFlow`
+  `REQUEST-FLOW-COMPANY` (analysts, CEO and memo; it accepts an optional `instruction`, saved as above)
+  or `REQUEST-FLOW-AGENTS` (the theses queue, at most 10, and then the Financial Judge). At most one
+  pending or running request per flow and 5 requests in the last 24 hours. Follow them with
+  `GET /list/agent_run_requests` (`REQUEST-PENDING` → `REQUEST-RUNNING` → `REQUEST-DONE` or
+  `REQUEST-FAILED` with `error`) and cancel a pending one with `PUT /operation/delete/agent_run_request`.
+
+The API cannot call `claude -p` (it runs in Docker and Claude Code is on the host), so a second cron line
+runs the binary with `-poll` every 5 minutes: it takes the oldest pending request, runs it and closes
+it. With nothing pending it exits without calling Claude and writes nothing to the log. It shares the
+lock of the environment with the Thursday run: a poll that finds a run in progress exits and the
+request waits for the next poll, and the Thursday run waits (up to 7 hours) for an on-demand run to
+finish instead of being skipped. A request left in `REQUEST-RUNNING` for more than 7 hours (the runner
+died) is closed as `REQUEST-FAILED` on the next poll, never re-run. On-demand runs spend the same
+Claude plan usage as the Thursday one.
+
+Catalogs (once per environment, before deploying this version):
+
+```powershell
+mongosh "mongodb://ctrd_dev:<dev password>@localhost:27018/ctrd_dev?authSource=admin&directConnection=true" --file scripts/create_agent_request_catalogs.js
+```
+
+Cron line (as `ctrd-agent`, next to the Thursday one, one per environment):
+
+```
+*/5 * * * * /opt/ctrd/agents/run_agents.sh prod -poll
+```
+
 **Manual run and logs**: `sudo -iu ctrd-agent /opt/ctrd/agents/run_agents.sh dev`, then
 `tail -f /opt/ctrd/agents/logs/dev-$(date -u +%Y%m%d).log`. If Claude fails (e.g. the plan usage ran
 out) the run stops and the theses go back to the queue for the next Thursday.
@@ -346,6 +383,7 @@ wc -c ~/snapshot-dev.json        # at most 100000 bytes; "truncated" lists the p
 | `-skip-company` | Only the theses queue, as before the company existed |
 | `-judge-only` | Only the Financial Judge phase (no company, no theses) |
 | `-judge-wait` | How long the judge phase waits for queued backtests (default `15m`) |
+| `-poll` | Runs the oldest on-demand request of the super user and exits (nothing pending: no Claude, no log) |
 
 ```bash
 /opt/ctrd/agents/bin/agent_runner-dev -dry-run > ~/company-dev.json
@@ -381,7 +419,8 @@ the environments with the cronjobs on.
 
 1. Queue the theses: `POST /operation/create/agent_thesis` (`idAsset`, `idAction`, `thesis`). List them
    with `GET /list/agent_theses` and remove a pending one with `PUT /operation/delete/agent_thesis`.
-2. Thursday night the company adds its own and the runner processes the 10 oldest.
+2. Optionally leave instructions for the company or ask for an on-demand run (see "On-demand runs").
+   Thursday night the company adds its own and the runner processes the 10 oldest.
 3. Read the memo (`GET /list/agent_company_runs` also has the ideas, the discarded ones with the reason
    and the errors) and review the proposals: `GET /list/agent_proposals?tagStatus=PROPOSAL-PENDING` and
    `PUT /operation/review/agent_proposal`. A company thesis that ends in `RUN-NEEDS-INPUT` needs no

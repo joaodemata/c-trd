@@ -358,6 +358,11 @@ func TestListAgentThesesAndProposalsFormatValidate(t *testing.T) {
 		{"propuestas status desconocido", fv.ListAgentProposalsFormatValidate, "?tagStatus=PENDING", false},
 		{"corridas de la empresa fallidas", fv.ListAgentCompanyRunsFormatValidate, "?tagStatus=RUN-FAILED", true},
 		{"corridas de la empresa en ejecucion", fv.ListAgentCompanyRunsFormatValidate, "?tagStatus=RUN-RUNNING", false},
+		{"instrucciones pendientes", fv.ListAgentInstructionsFormatValidate, "?tagStatus=INSTRUCTION-PENDING", true},
+		{"instrucciones status desconocido", fv.ListAgentInstructionsFormatValidate, "?tagStatus=PENDING", false},
+		{"corridas a demanda de la empresa fallidas", fv.ListAgentRunRequestsFormatValidate, "?tagFlow=REQUEST-FLOW-COMPANY&tagStatus=REQUEST-FAILED", true},
+		{"corridas a demanda flujo desconocido", fv.ListAgentRunRequestsFormatValidate, "?tagFlow=AGENTS", false},
+		{"corridas a demanda status desconocido", fv.ListAgentRunRequestsFormatValidate, "?tagStatus=RUN-FAILED", false},
 	}
 
 	for _, tt := range tests {

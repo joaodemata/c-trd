@@ -1650,3 +1650,191 @@ func CreateBacktestRunsDataValidate(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// ---------- Agentes: instrucciones del super usuario y corridas a demanda ----------
+
+// CreateAgentInstructionDataValidate valida que no se supere el tope de instrucciones pendientes: todas van completas en
+// el snapshot de la empresa
+func CreateAgentInstructionDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		pending, err := services.CountPendingAgentInstructionsService()
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if pending >= cmm.AgentInstructionsMaxPending {
+			res.Error("FAIL", fmt.Sprintf("Ya hay %d instrucciones pendientes: borre una o espere la siguiente corrida de la empresa", pending), "DVOPR111", pending, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// DeleteAgentInstructionDataValidate valida que la instruccion exista y siga pendiente. Deja la instruccion en el
+// contexto (instruction)
+func DeleteAgentInstructionDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.DeleteAgentInstructionFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR112", nil, err)
+			return
+		}
+
+		idInstruction, err := cmm.ParseHexToObjectId(payload.IdInstruction)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		instruction, err := services.GetAgentInstructionService(idInstruction)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if instruction.ID.IsZero() {
+			res.Error("FAIL", "La instruccion enviada no existe", "DVOPR113", payload.IdInstruction, cmm.NewEmptyErrorHandler())
+			return
+		}
+		if instruction.TagStatus != cmm.AgentInstructionStatusPending.Tag {
+			res.Error("FAIL", "Solo se pueden borrar instrucciones pendientes", "DVOPR114", instruction.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "instruction", &instruction)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// CreateAgentRunRequestDataValidate valida la corrida a demanda: la instruccion solo va con la empresa, una sola
+// pendiente o en ejecucion por flujo, el cupo de cmm.AgentRunRequestsPerDay y, con instruccion, el tope de
+// instrucciones pendientes. Deja el flujo en el contexto (flow)
+func CreateAgentRunRequestDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.CreateAgentRunRequestFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR115", nil, err)
+			return
+		}
+
+		// El format validate solo acepta los tags del catalogo
+		flow := cmm.AgentRequestFlows[payload.TagFlow]
+		if payload.Instruction != "" && flow.Tag != cmm.AgentRequestFlowCompany.Tag {
+			res.Error("FAIL", "La instruccion solo se envia con la corrida de la empresa de agentes", "DVOPR116", payload.TagFlow, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		open, err := services.CountOpenAgentRunRequestsService(flow.Tag)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if open > 0 {
+			res.Error("FAIL", "Ya hay una corrida de este flujo pendiente o en ejecucion", "DVOPR117", flow.Tag, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		requested, err := services.CountAgentRunRequestsSinceService(time.Now().UTC().Add(-cmm.AgentRunRequestsWindow))
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+		if requested >= cmm.AgentRunRequestsPerDay {
+			res.Error("FAIL", fmt.Sprintf("Ya se pidieron %d corridas en las ultimas 24 horas", requested), "DVOPR118", requested, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		if payload.Instruction != "" {
+			pending, err := services.CountPendingAgentInstructionsService()
+			if !err.IsEmtpy() {
+				res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+				return
+			}
+			if pending >= cmm.AgentInstructionsMaxPending {
+				res.Error("FAIL", fmt.Sprintf("Ya hay %d instrucciones pendientes: borre una o pida la corrida sin instruccion", pending), "DVOPR119", pending, cmm.NewEmptyErrorHandler())
+				return
+			}
+		}
+
+		r = cmm.SetInRequestContext(r, "flow", &flow)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// DeleteAgentRunRequestDataValidate valida que la corrida a demanda exista y siga pendiente. La deja en el contexto
+// (runRequest)
+func DeleteAgentRunRequestDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.DeleteAgentRunRequestFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR120", nil, err)
+			return
+		}
+
+		request, err := findAgentRunRequest(payload.IdRequest)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, payload.IdRequest, err)
+			return
+		}
+		if request.TagStatus != cmm.AgentRequestStatusPending.Tag {
+			res.Error("FAIL", "Solo se pueden cancelar corridas pendientes", "DVOPR121", request.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "runRequest", &request)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// FinishAgentRunRequestDataValidate valida que la corrida a demanda exista y siga en ejecucion. La deja en el contexto
+// (runRequest)
+func FinishAgentRunRequestDataValidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*fv.FinishAgentRunRequestFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "DVOPR122", nil, err)
+			return
+		}
+
+		request, err := findAgentRunRequest(payload.IdRequest)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, payload.IdRequest, err)
+			return
+		}
+		if request.TagStatus != cmm.AgentRequestStatusRunning.Tag {
+			res.Error("FAIL", "La corrida a demanda no esta en ejecucion", "DVOPR123", request.TagStatus, cmm.NewEmptyErrorHandler())
+			return
+		}
+
+		r = cmm.SetInRequestContext(r, "runRequest", &request)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// findAgentRunRequest busca la corrida a demanda por su id en hexadecimal. Error si no existe
+func findAgentRunRequest(idHex string) (models.AgentRunRequestsModelType, *cmm.ErrorHandler) {
+	idRequest, err := cmm.ParseHexToObjectId(idHex)
+	if !err.IsEmtpy() {
+		return models.AgentRunRequestsModelType{}, err
+	}
+
+	request, err := services.GetAgentRunRequestService(idRequest)
+	if !err.IsEmtpy() {
+		return request, err
+	}
+	if request.ID.IsZero() {
+		return request, cmm.NewErrorHandler(nil, "La corrida a demanda enviada no existe", cmm.LevelError, "DVOPR124")
+	}
+
+	return request, cmm.NewEmptyErrorHandler()
+}

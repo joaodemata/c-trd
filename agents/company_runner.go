@@ -44,7 +44,7 @@ func (c *Company) RunCompany(ctx context.Context) (CompanyResult, *cmm.ErrorHand
 	result := CompanyResult{
 		Run: CompanyRunRequest{
 			TagStatus: cmm.AgentRunStatusFailed.Tag, StartedAt: now, Ideas: []CompanyRunIdea{}, Discarded: []CeoDiscard{},
-			Theses: []string{}, Proposals: []string{}, Errors: []string{}, Steps: []RunStep{},
+			Theses: []string{}, Proposals: []string{}, Errors: []string{}, Steps: []RunStep{}, Instructions: []string{},
 		},
 		Ceo: CeoOutput{Theses: []CeoThesis{}, Proposals: []CeoProposal{}, Discarded: []CeoDiscard{}},
 	}
@@ -56,6 +56,10 @@ func (c *Company) RunCompany(ctx context.Context) (CompanyResult, *cmm.ErrorHand
 	snapshot, err := BuildSnapshot(agentsCtx, c.Client, now)
 	if !err.IsEmtpy() {
 		return result, err
+	}
+	// Instrucciones del super usuario que leen los agentes: c-trd las marca como leidas si la corrida termina bien
+	for _, instruction := range snapshot.History.Instructions {
+		result.Run.Instructions = append(result.Run.Instructions, instruction.ID)
 	}
 
 	reports := map[string]AnalystOutput{}
@@ -266,6 +270,8 @@ type CompanyRunRequest struct {
 	Proposals []string         `json:"proposals"`
 	Errors    []string         `json:"errors"`
 	Steps     []RunStep        `json:"steps"`
+	// Instrucciones pendientes del super usuario que venian en el snapshot
+	Instructions []string `json:"instructions"`
 }
 
 func (r *CompanyRunRequest) addError(message string) {
