@@ -362,3 +362,37 @@ func TestGetConditionsService_Mongo(t *testing.T) {
 		})
 	}
 }
+
+func TestGetBacktestDatasetsService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+
+	idAsset := primitive.NewObjectID()
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	gaps := []models.BacktestGap{{From: base, To: base.Add(16 * time.Hour), MissingBars: 15}}
+	older := models.BacktestDatasetsModelType{ID: primitive.NewObjectID(), IDAsset: idAsset, TagAsset: "AAPL", IDCandlestickTimeframe: primitive.NewObjectID(), Gaps: gaps, LastUpdatedAt: base}
+	newer := models.BacktestDatasetsModelType{ID: primitive.NewObjectID(), IDAsset: idAsset, TagAsset: "AAPL", IDCandlestickTimeframe: primitive.NewObjectID(), Gaps: gaps, LastUpdatedAt: base.Add(time.Hour)}
+	otherAsset := models.BacktestDatasetsModelType{ID: primitive.NewObjectID(), IDAsset: primitive.NewObjectID(), TagAsset: "BTC", IDCandlestickTimeframe: primitive.NewObjectID(), Gaps: gaps, LastUpdatedAt: base}
+	deleted := models.BacktestDatasetsModelType{ID: primitive.NewObjectID(), IDAsset: idAsset, TagAsset: "AAPL", IDCandlestickTimeframe: primitive.NewObjectID(), LastUpdatedAt: base, LogicalDelete: true}
+	testutil.InsertDocuments(t, models.BacktestDatasetsModel, older, newer, otherAsset, deleted)
+
+	t.Run("filtra por asset, ordena y no trae los huecos", func(t *testing.T) {
+		got, total, err := services.GetBacktestDatasetsService(10, 1, "", idAsset)
+		testutil.RequireEmptyError(t, err)
+		if total != 2 || len(got) != 2 || got[0].ID != newer.ID || got[1].ID != older.ID {
+			t.Fatalf("total = %d, datasets = %d, se esperaban newer y older", total, len(got))
+		}
+		for _, dataset := range got {
+			if dataset.Gaps == nil || len(dataset.Gaps) != 0 {
+				t.Errorf("gaps = %v, se esperaba []", dataset.Gaps)
+			}
+		}
+	})
+
+	t.Run("busca por tag y pagina", func(t *testing.T) {
+		got, total, err := services.GetBacktestDatasetsService(1, 2, "aap", primitive.NilObjectID)
+		testutil.RequireEmptyError(t, err)
+		if total != 2 || len(got) != 1 || got[0].ID != older.ID {
+			t.Errorf("total = %d, datasets = %d, se esperaba older en la pagina 2", total, len(got))
+		}
+	})
+}

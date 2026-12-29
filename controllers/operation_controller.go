@@ -1275,3 +1275,25 @@ func CreateBacktestRunsController() http.HandlerFunc {
 		res.Send(http.StatusCreated, "SUCCESS", "Corridas de backtest en cola", "COPR019", map[string]any{"idRuns": idRuns})
 	}
 }
+
+// JudgeAgentTriggerController guarda el veredicto del Financial Judge (ya validado) sobre un trigger que espera al
+// agente financiero
+func JudgeAgentTriggerController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		judgement, err := cmm.GetFromRequestContext[*services.AgentTriggerJudgement](r, "judgement")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		err = services.JudgeAgentTriggerService(*judgement, time.Now().UTC())
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Veredicto del agente financiero guardado", "COPR028", map[string]any{"idTrigger": judgement.IDTrigger.Hex(), "decision": judgement.Decision})
+	}
+}

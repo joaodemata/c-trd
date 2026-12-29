@@ -7,14 +7,17 @@ package agents
 //  1. Condition Designer: crea las condiciones que faltan (POST /operation/create/condition). Las de webhook llevan
 //     el Pine que escribe el Pine Author en modo condicion (03b_pine_condition_author)
 //  2. Trigger Composer: arma el trigger con TODAS las condiciones existentes (POST /operation/create/trigger)
-//  3. Pine Author: escribe el pine del trigger y su gemelo strategy() para el backtest
-//  4. Financial Judge: aprueba, rechaza o pide cambios con las metricas calculadas en Go
+//  3. Pine Author: escribe el pine del trigger (el backtester ejecuta sus alert())
+//  4. Financial Judge: despues de las tesis, juzga el backtest de cada trigger que espera al agente financiero:
+//     aprueba, rechaza o pide cambios (los agentes 1-3 corrigen el trigger) con las metricas calculadas en Go
 
 // Agentes a los que el juez puede pedir cambios
 const (
 	AgentConditionDesigner = "CONDITION_DESIGNER"
 	AgentTriggerComposer   = "TRIGGER_COMPOSER"
 	AgentPineAuthor        = "PINE_AUTHOR"
+	// El juez: sus pasos quedan en la corrida que creo el trigger
+	AgentFinancialJudge = "FINANCIAL_JUDGE"
 )
 
 // Rol de una condicion respecto a la accion del trigger
@@ -172,84 +175,4 @@ type JudgeReason struct {
 type RequiredChange struct {
 	TargetAgent string `json:"targetAgent"` // CONDITION_DESIGNER | TRIGGER_COMPOSER | PINE_AUTHOR
 	Change      string `json:"change"`
-}
-
-// ---------- Entrada del agente 4 (calculada en Go, nunca por el LLM) ----------
-
-// Trade de la lista de operaciones del Strategy Tester (export CSV) o de un backtest propio
-type Trade struct {
-	EntryPrice float64 `json:"entryPrice"`
-	ExitPrice  float64 `json:"exitPrice"`
-	StopLoss   float64 `json:"stopLoss"` // necesario para medir en R
-	IsLong     bool    `json:"isLong"`
-	BarsHeld   int     `json:"barsHeld"`
-	ExitByTime bool    `json:"exitByTime"`
-	FeesPct    float64 `json:"feesPct"`
-}
-
-type BacktestMetrics struct {
-	Trades             int     `json:"trades"`
-	WinRate            float64 `json:"winRate"`
-	ProfitFactor       float64 `json:"profitFactor"`
-	ExpectancyR        float64 `json:"expectancyR"`
-	AvgWinR            float64 `json:"avgWinR"`
-	AvgLossR           float64 `json:"avgLossR"`
-	MaxDrawdownPct     float64 `json:"maxDrawdownPct"`
-	CAGRPct            float64 `json:"cagrPct"`
-	BuyAndHoldCAGRPct  float64 `json:"buyAndHoldCagrPct"`
-	AvgBarsHeld        float64 `json:"avgBarsHeld"`
-	PctExitsByTime     float64 `json:"pctExitsByTime"`
-	TopTradesProfitPct float64 `json:"topTradesProfitPct"` // % del beneficio que viene del 10% mejor de trades
-}
-
-// Thresholds limites duros del usuario. Se guardan en catalogs o en config
-type Thresholds struct {
-	MinTrades          int     `json:"minTrades"`
-	MinProfitFactor    float64 `json:"minProfitFactor"`
-	MinExpectancyR     float64 `json:"minExpectancyR"`
-	MaxDrawdownPct     float64 `json:"maxDrawdownPct"`
-	MinOOSExpectancyR  float64 `json:"minOosExpectancyR"`
-	MaxTopTradesProfit float64 `json:"maxTopTradesProfitPct"`
-}
-
-func DefaultThresholds() Thresholds {
-	return Thresholds{
-		MinTrades:          30,
-		MinProfitFactor:    1.3,
-		MinExpectancyR:     0.15,
-		MaxDrawdownPct:     25,
-		MinOOSExpectancyR:  0.05,
-		MaxTopTradesProfit: 60,
-	}
-}
-
-type GateResult struct {
-	Name      string  `json:"name"`
-	Threshold float64 `json:"threshold"`
-	Value     float64 `json:"value"`
-	Passed    bool    `json:"passed"`
-}
-
-// JudgeCondition datos de una condicion del trigger que ve el juez (sacados de la base de datos, no del LLM)
-type JudgeCondition struct {
-	IdCondition        string         `json:"idCondition"`
-	Name               string         `json:"name"`
-	CallbackFunction   string         `json:"callbackFunction"`
-	ParametersCallback map[string]any `json:"parametersCallback"`
-	IntervalSeconds    int            `json:"intervalSeconds"`
-	DirectionCheck     string         `json:"directionCheck"`
-	Rationale          string         `json:"rationale"`
-}
-
-type JudgeInput struct {
-	Asset       string                `json:"asset"`
-	Thesis      string                `json:"thesis"`
-	Action      string                `json:"action"`
-	Trigger     TriggerComposerOutput `json:"trigger"`
-	Conditions  []JudgeCondition      `json:"conditions"`
-	Pine        PineAuthorOutput      `json:"pine"`
-	Metrics     BacktestMetrics       `json:"metrics"`
-	OutOfSample BacktestMetrics       `json:"outOfSample"`
-	Gates       []GateResult          `json:"gates"`
-	Thresholds  Thresholds            `json:"thresholds"`
 }

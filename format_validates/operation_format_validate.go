@@ -138,6 +138,21 @@ type FinishAgentRunFormat struct {
 
 var FinishAgentRunFormatValidate = common.FormatValidateMiddleware[FinishAgentRunFormat]
 
+// JudgeAgentTriggerFormat veredicto del Financial Judge sobre un trigger que espera al agente financiero. comment es el
+// resumen del juez (se guarda como revision al rechazar o pedir cambios). Con CHANGES_REQUESTED, idNewTrigger es el
+// trigger que ya crearon los agentes con los cambios. conditions son las condiciones que crearon al corregirlo (tambien
+// con REJECTED si la correccion fallo); no se envia con APPROVED
+type JudgeAgentTriggerFormat struct {
+	IdTrigger    string               `json:"idTrigger" validate:"required,mongodb"`
+	Decision     string               `json:"decision" validate:"required,oneof=APPROVED REJECTED CHANGES_REQUESTED"`
+	Comment      string               `json:"comment" validate:"required,max=4000"`
+	Steps        []AgentRunStepFormat `json:"steps" validate:"required,min=1,max=50,dive"`
+	IdNewTrigger string               `json:"idNewTrigger" validate:"omitempty,mongodb"`
+	Conditions   []string             `json:"conditions" validate:"omitempty,unique,dive,mongodb"`
+}
+
+var JudgeAgentTriggerFormatValidate = common.FormatValidateMiddleware[JudgeAgentTriggerFormat]
+
 // Decisiones del super usuario sobre lo que queda pendiente de aprobacion
 const (
 	ReviewDecisionApprove = "APPROVE"
