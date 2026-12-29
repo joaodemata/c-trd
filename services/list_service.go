@@ -2559,3 +2559,211 @@ func GetAgentTriggerVersionsService(idTriggers []primitive.ObjectID) ([]models.A
 
 	return result, cmm.NewEmptyErrorHandler()
 }
+
+// ---------- Agentes: instrucciones del super usuario y corridas a demanda ----------
+
+// GetAgentInstructionsService lista paginadas las instrucciones del super usuario para la empresa de agentes, las mas
+// recientes primero. tagStatus vacio lista todas; search busca en el texto
+func GetAgentInstructionsService(Limit int, Page int, Search string, TagStatus string) ([]models.AgentInstructionsModelType, int64, *cmm.ErrorHandler) {
+	result := make([]models.AgentInstructionsModelType, 0)
+	if Limit <= 0 {
+		Limit = 10
+	}
+	if Page <= 0 {
+		Page = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"logical_delete": false}
+	if TagStatus != "" {
+		filter["tag_status"] = TagStatus
+	}
+	if Search != "" {
+		filter["instruction"] = primitive.Regex{Pattern: regexp.QuoteMeta(Search), Options: "i"}
+	}
+
+	totalDocs, err := models.AgentInstructionsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error contando las instrucciones", cmm.LevelDatabase, "SLISE117")
+	}
+	if totalDocs == 0 {
+		return result, 0, cmm.NewEmptyErrorHandler()
+	}
+
+	opts := options.Find().
+		SetSkip(int64((Page - 1) * Limit)).
+		SetLimit(int64(Limit)).
+		SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}})
+
+	cursor, err := models.AgentInstructionsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error consultando las instrucciones", cmm.LevelDatabase, "SLISE118")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error decodificando las instrucciones", cmm.LevelDatabase, "SLISE119")
+	}
+
+	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentInstructionService busca una instruccion no borrada por su ID. Si no existe retorna la instruccion vacia sin error
+func GetAgentInstructionService(idInstruction primitive.ObjectID) (models.AgentInstructionsModelType, *cmm.ErrorHandler) {
+	var result models.AgentInstructionsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	err := models.AgentInstructionsModel.FindOne(ctx, bson.M{"_id": idInstruction, "logical_delete": false}).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE120")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// CountPendingAgentInstructionsService cuenta las instrucciones pendientes (tope cmm.AgentInstructionsMaxPending)
+func CountPendingAgentInstructionsService() (int64, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"tag_status": cmm.AgentInstructionStatusPending.Tag, "logical_delete": false}
+	total, err := models.AgentInstructionsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return 0, cmm.NewErrorHandler(err, "Error contando las instrucciones pendientes", cmm.LevelDatabase, "SLISE121")
+	}
+
+	return total, cmm.NewEmptyErrorHandler()
+}
+
+// GetPendingAgentInstructionsService instrucciones pendientes para el snapshot de la empresa, las mas antiguas primero
+// (como maximo cmm.AgentInstructionsMaxPending)
+func GetPendingAgentInstructionsService() ([]models.AgentInstructionsModelType, *cmm.ErrorHandler) {
+	result := make([]models.AgentInstructionsModelType, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"tag_status": cmm.AgentInstructionStatusPending.Tag, "logical_delete": false}
+	opts := options.Find().
+		SetLimit(int64(cmm.AgentInstructionsMaxPending)).
+		SetSort(bson.D{{Key: "created_date", Value: 1}, {Key: "_id", Value: 1}})
+
+	cursor, err := models.AgentInstructionsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, cmm.NewErrorHandler(err, "Error consultando las instrucciones pendientes", cmm.LevelDatabase, "SLISE122")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, cmm.NewErrorHandler(err, "Error decodificando las instrucciones pendientes", cmm.LevelDatabase, "SLISE123")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentRunRequestsService lista paginadas las corridas a demanda, las mas recientes primero. tagStatus y tagFlow
+// vacios no filtran
+func GetAgentRunRequestsService(Limit int, Page int, TagStatus string, TagFlow string) ([]models.AgentRunRequestsModelType, int64, *cmm.ErrorHandler) {
+	result := make([]models.AgentRunRequestsModelType, 0)
+	if Limit <= 0 {
+		Limit = 10
+	}
+	if Page <= 0 {
+		Page = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"logical_delete": false}
+	if TagStatus != "" {
+		filter["tag_status"] = TagStatus
+	}
+	if TagFlow != "" {
+		filter["tag_flow"] = TagFlow
+	}
+
+	totalDocs, err := models.AgentRunRequestsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error contando las corridas a demanda", cmm.LevelDatabase, "SLISE124")
+	}
+	if totalDocs == 0 {
+		return result, 0, cmm.NewEmptyErrorHandler()
+	}
+
+	opts := options.Find().
+		SetSkip(int64((Page - 1) * Limit)).
+		SetLimit(int64(Limit)).
+		SetSort(bson.D{{Key: "created_date", Value: -1}, {Key: "_id", Value: -1}})
+
+	cursor, err := models.AgentRunRequestsModel.Find(ctx, filter, opts)
+	if err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error consultando las corridas a demanda", cmm.LevelDatabase, "SLISE125")
+	}
+	defer cursor.Close(ctx)
+
+	if err = cursor.All(ctx, &result); err != nil {
+		return result, 0, cmm.NewErrorHandler(err, "Error decodificando las corridas a demanda", cmm.LevelDatabase, "SLISE126")
+	}
+
+	return result, totalDocs, cmm.NewEmptyErrorHandler()
+}
+
+// GetAgentRunRequestService busca una corrida a demanda no borrada por su ID. Si no existe retorna la vacia sin error
+func GetAgentRunRequestService(idRequest primitive.ObjectID) (models.AgentRunRequestsModelType, *cmm.ErrorHandler) {
+	var result models.AgentRunRequestsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	err := models.AgentRunRequestsModel.FindOne(ctx, bson.M{"_id": idRequest, "logical_delete": false}).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE127")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// CountAgentRunRequestsSinceService cuenta las corridas a demanda no borradas pedidas desde since (cupo diario)
+func CountAgentRunRequestsSinceService(since time.Time) (int64, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"created_date": bson.M{"$gte": since}, "logical_delete": false}
+	total, err := models.AgentRunRequestsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return 0, cmm.NewErrorHandler(err, "Error contando las corridas a demanda del dia", cmm.LevelDatabase, "SLISE128")
+	}
+
+	return total, cmm.NewEmptyErrorHandler()
+}
+
+// CountOpenAgentRunRequestsService cuenta las corridas a demanda del flujo que siguen pendientes o en ejecucion
+func CountOpenAgentRunRequestsService(tagFlow string) (int64, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"tag_flow":       tagFlow,
+		"tag_status":     bson.M{"$in": []string{cmm.AgentRequestStatusPending.Tag, cmm.AgentRequestStatusRunning.Tag}},
+		"logical_delete": false,
+	}
+	total, err := models.AgentRunRequestsModel.CountDocuments(ctx, filter)
+	if err != nil {
+		return 0, cmm.NewErrorHandler(err, "Error contando las corridas a demanda abiertas", cmm.LevelDatabase, "SLISE129")
+	}
+
+	return total, cmm.NewEmptyErrorHandler()
+}

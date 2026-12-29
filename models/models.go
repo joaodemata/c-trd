@@ -19,6 +19,8 @@ var RegistryList = []cmm.ModelRegistry{
 	{Name: "agent_runs", Ptr: &AgentRunsModel},
 	{Name: "agent_proposals", Ptr: &AgentProposalsModel},
 	{Name: "agent_company_runs", Ptr: &AgentCompanyRunsModel},
+	{Name: "agent_instructions", Ptr: &AgentInstructionsModel},
+	{Name: "agent_run_requests", Ptr: &AgentRunRequestsModel},
 	{Name: "portfolios", Ptr: &PortfolioModel},
 	{Name: "portfolio_transactions", Ptr: &PortfolioTransactionsModel},
 	{Name: "condition_evaluations", Ptr: &ConditionEvaluationsModel},

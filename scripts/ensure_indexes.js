@@ -98,6 +98,12 @@ const INDEXES = [
   // Bandeja de revision (/list/agent_proposals): por status o por tipo, las mas recientes primero
   { collection: "agent_proposals", key: { tag_status: 1, created_date: -1 }, options: { name: "idx_agent_proposals_status_created" } },
   { collection: "agent_proposals", key: { tag_type: 1, created_date: -1 }, options: { name: "idx_agent_proposals_type_created" } },
+  // Instrucciones del super usuario: el snapshot lee las pendientes (las mas antiguas primero) y el listado filtra por status
+  { collection: "agent_instructions", key: { tag_status: 1, created_date: 1 }, options: { name: "idx_agent_instructions_status_created" } },
+  // Corridas a demanda: el runner toma la pendiente mas antigua, una abierta por flujo y el cupo diario por fecha
+  { collection: "agent_run_requests", key: { tag_status: 1, created_date: 1 }, options: { name: "idx_agent_run_requests_status_created" } },
+  { collection: "agent_run_requests", key: { tag_flow: 1, tag_status: 1 }, options: { name: "idx_agent_run_requests_flow_status" } },
+  { collection: "agent_run_requests", key: { created_date: -1 }, options: { name: "idx_agent_run_requests_created" } },
 
   // --- backtesting ---
   // Un dataset vivo por asset y temporalidad: el upsert de la subida lo busca por estos campos

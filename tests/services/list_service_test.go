@@ -396,3 +396,47 @@ func TestGetBacktestDatasetsService_Mongo(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentRunRequestCounts_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	now := time.Now().UTC()
+	started := now.Add(-time.Minute)
+	old := runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusDone, now.Add(-cmm.AgentRunRequestsWindow-time.Minute), nil)
+	deleted := runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusPending, now.Add(-time.Hour), nil)
+	deleted.LogicalDelete = true
+	testutil.InsertDocuments(t, models.AgentRunRequestsModel,
+		old, deleted,
+		runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusFailed, now.Add(-2*time.Hour), nil),
+		runRequest(cmm.AgentRequestFlowAgents, cmm.AgentRequestStatusRunning, now.Add(-time.Hour), &started),
+	)
+
+	// Cupo diario: no cuenta la vieja ni la borrada
+	since := now.Add(-cmm.AgentRunRequestsWindow)
+	total, err := services.CountAgentRunRequestsSinceService(since)
+	testutil.RequireEmptyError(t, err)
+	if total != 2 {
+		t.Errorf("corridas del dia = %d, se esperaban 2", total)
+	}
+
+	// Abiertas por flujo: la de los agentes esta en ejecucion; la de la empresa borrada no cuenta
+	tests := []struct {
+		flow cmm.CatalogStatus
+		want int64
+	}{
+		{cmm.AgentRequestFlowAgents, 1},
+		{cmm.AgentRequestFlowCompany, 0},
+	}
+	for _, tt := range tests {
+		open, err := services.CountOpenAgentRunRequestsService(tt.flow.Tag)
+		testutil.RequireEmptyError(t, err)
+		if open != tt.want {
+			t.Errorf("abiertas de %s = %d, se esperaban %d", tt.flow.Tag, open, tt.want)
+		}
+	}
+
+	requests, page, err := services.GetAgentRunRequestsService(10, 1, "", cmm.AgentRequestFlowCompany.Tag)
+	testutil.RequireEmptyError(t, err)
+	if page != 2 || len(requests) != 2 || requests[0].CreatedDate.Before(requests[1].CreatedDate) {
+		t.Errorf("listado de la empresa = %d de %d, se esperaban 2 con la mas reciente primero", len(requests), page)
+	}
+}

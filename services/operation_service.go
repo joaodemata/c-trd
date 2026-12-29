@@ -2700,3 +2700,208 @@ func ExpireWebhookConditionsService(expirations []WebhookConditionExpiration, no
 
 	return expired, cmm.NewEmptyErrorHandler()
 }
+
+// ---------- Agentes: instrucciones del super usuario y corridas a demanda ----------
+
+// CreateAgentInstructionService inserta una instruccion pendiente para la empresa de agentes
+func CreateAgentInstructionService(instruction models.AgentInstructionsModelType) (string, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	result, err := models.AgentInstructionsModel.InsertOne(ctx, instruction)
+	if err != nil {
+		return "", cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SOPRE157")
+	}
+
+	insertedID, ok := result.InsertedID.(primitive.ObjectID)
+	if !ok {
+		return "", cmm.NewErrorHandler(nil, "Error parseando el object ID.", cmm.LevelFatal, "SOPRE158")
+	}
+
+	return insertedID.Hex(), cmm.NewEmptyErrorHandler()
+}
+
+// DeleteAgentInstructionService borra logicamente una instruccion que sigue pendiente
+func DeleteAgentInstructionService(idInstruction primitive.ObjectID, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"_id": idInstruction, "tag_status": cmm.AgentInstructionStatusPending.Tag, "logical_delete": false}
+	update := bson.M{"$set": bson.M{"logical_delete": true, "last_updated_at": now}}
+
+	result, err := models.AgentInstructionsModel.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error borrando la instruccion.", cmm.LevelDatabase, "SOPRE159")
+	}
+	if result.MatchedCount == 0 {
+		return cmm.NewErrorHandler(fmt.Errorf("instruction %s", idInstruction.Hex()), "La instruccion ya fue leida por la empresa o borrada.", cmm.LevelError, "SOPRE160")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
+// ConsumeAgentInstructionsService marca como leidas por la corrida de la empresa las instrucciones que siguen
+// pendientes. Las que ya se borraron o se consumieron no se tocan
+func ConsumeAgentInstructionsService(idInstructions []primitive.ObjectID, idCompanyRun primitive.ObjectID, now time.Time) *cmm.ErrorHandler {
+	if len(idInstructions) == 0 {
+		return cmm.NewEmptyErrorHandler()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"_id":            bson.M{"$in": idInstructions},
+		"tag_status":     cmm.AgentInstructionStatusPending.Tag,
+		"logical_delete": false,
+	}
+	update := bson.M{"$set": bson.M{
+		"id_status":       cmm.AgentInstructionStatusConsumed.ID,
+		"tag_status":      cmm.AgentInstructionStatusConsumed.Tag,
+		"status":          cmm.AgentInstructionStatusConsumed.Name,
+		"id_company_run":  idCompanyRun,
+		"consumed_at":     now,
+		"last_updated_at": now,
+	}}
+
+	if _, err := models.AgentInstructionsModel.UpdateMany(ctx, filter, update); err != nil {
+		return cmm.NewErrorHandler(err, "Error marcando las instrucciones como leidas.", cmm.LevelDatabase, "SOPRE161")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
+// CreateAgentRunRequestService inserta la corrida a demanda y, si se envio, su instruccion en una transaccion: si una
+// falla no queda la otra
+func CreateAgentRunRequestService(request models.AgentRunRequestsModelType, instruction *models.AgentInstructionsModelType) (string, *cmm.ErrorHandler) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	// Usamos cmm.Database porque cmm.AppConfig puede ser nil al iniciar
+	session, err := cmm.Database.Client().StartSession()
+	if err != nil {
+		return "", cmm.NewErrorHandler(err, "Error iniciando la sesion de MongoDB.", cmm.LevelDatabase, "SOPRE162")
+	}
+	defer session.EndSession(ctx)
+
+	txnOpts := options.Transaction().SetWriteConcern(writeconcern.Majority())
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (interface{}, error) {
+		// A. La instruccion enviada con el pedido
+		if instruction != nil {
+			if _, errInsert := models.AgentInstructionsModel.InsertOne(sessCtx, *instruction); errInsert != nil {
+				return nil, cmm.NewErrorHandler(errInsert, "Error guardando la instruccion.", cmm.LevelDatabase, "SOPRE163")
+			}
+		}
+
+		// B. El pedido de corrida
+		if _, errInsert := models.AgentRunRequestsModel.InsertOne(sessCtx, request); errInsert != nil {
+			return nil, cmm.NewErrorHandler(errInsert, "Error guardando la corrida a demanda.", cmm.LevelDatabase, "SOPRE164")
+		}
+
+		return nil, nil
+	}, txnOpts)
+	if err != nil {
+		var handler *cmm.ErrorHandler
+		if errors.As(err, &handler) {
+			return "", handler
+		}
+		return "", cmm.NewErrorHandler(err, "Error en la transaccion de la corrida a demanda.", cmm.LevelDatabase, "SOPRE165")
+	}
+
+	return request.ID.Hex(), cmm.NewEmptyErrorHandler()
+}
+
+// DeleteAgentRunRequestService borra logicamente una corrida a demanda que sigue pendiente. Su instruccion, si la
+// tiene, sigue pendiente para la siguiente corrida de la empresa
+func DeleteAgentRunRequestService(idRequest primitive.ObjectID, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"_id": idRequest, "tag_status": cmm.AgentRequestStatusPending.Tag, "logical_delete": false}
+	update := bson.M{"$set": bson.M{"logical_delete": true, "last_updated_at": now}}
+
+	result, err := models.AgentRunRequestsModel.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error borrando la corrida a demanda.", cmm.LevelDatabase, "SOPRE166")
+	}
+	if result.MatchedCount == 0 {
+		return cmm.NewErrorHandler(fmt.Errorf("request %s", idRequest.Hex()), "La corrida a demanda ya fue tomada por el runner o borrada.", cmm.LevelError, "SOPRE167")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}
+
+// ClaimAgentRunRequestService da por fallidas las corridas a demanda en ejecucion por mas de
+// cmm.AgentRunRequestTimeout (el runner murio sin cerrarlas: no se repiten para no gastar de nuevo el plan de Claude)
+// y toma la pendiente mas antigua con un FindOneAndUpdate atomico. found es false si no hay ninguna pendiente
+func ClaimAgentRunRequestService(now time.Time) (models.AgentRunRequestsModelType, bool, *cmm.ErrorHandler) {
+	var request models.AgentRunRequestsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	staleFilter := bson.M{
+		"tag_status":     cmm.AgentRequestStatusRunning.Tag,
+		"started_at":     bson.M{"$lt": now.Add(-cmm.AgentRunRequestTimeout)},
+		"logical_delete": false,
+	}
+	staleUpdate := bson.M{"$set": bson.M{
+		"id_status":       cmm.AgentRequestStatusFailed.ID,
+		"tag_status":      cmm.AgentRequestStatusFailed.Tag,
+		"status":          cmm.AgentRequestStatusFailed.Name,
+		"error":           "El runner no cerro la corrida a tiempo",
+		"finished_at":     now,
+		"last_updated_at": now,
+	}}
+	if _, err := models.AgentRunRequestsModel.UpdateMany(ctx, staleFilter, staleUpdate); err != nil {
+		return request, false, cmm.NewErrorHandler(err, "Error cerrando las corridas a demanda abandonadas.", cmm.LevelDatabase, "SOPRE168")
+	}
+
+	filter := bson.M{"tag_status": cmm.AgentRequestStatusPending.Tag, "logical_delete": false}
+	update := bson.M{"$set": bson.M{
+		"id_status":       cmm.AgentRequestStatusRunning.ID,
+		"tag_status":      cmm.AgentRequestStatusRunning.Tag,
+		"status":          cmm.AgentRequestStatusRunning.Name,
+		"started_at":      now,
+		"last_updated_at": now,
+	}}
+	opts := options.FindOneAndUpdate().
+		SetSort(bson.D{{Key: "created_date", Value: 1}, {Key: "_id", Value: 1}}).
+		SetReturnDocument(options.After)
+
+	err := models.AgentRunRequestsModel.FindOneAndUpdate(ctx, filter, update, opts).Decode(&request)
+	if err == mongo.ErrNoDocuments {
+		return request, false, cmm.NewEmptyErrorHandler()
+	}
+	if err != nil {
+		return request, false, cmm.NewErrorHandler(err, "Error tomando la corrida a demanda.", cmm.LevelDatabase, "SOPRE169")
+	}
+
+	return request, true, cmm.NewEmptyErrorHandler()
+}
+
+// FinishAgentRunRequestService cierra una corrida a demanda en ejecucion como terminada o fallida (con su motivo)
+func FinishAgentRunRequestService(idRequest primitive.ObjectID, status cmm.CatalogStatus, message *string, now time.Time) *cmm.ErrorHandler {
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"_id": idRequest, "tag_status": cmm.AgentRequestStatusRunning.Tag, "logical_delete": false}
+	update := bson.M{"$set": bson.M{
+		"id_status":       status.ID,
+		"tag_status":      status.Tag,
+		"status":          status.Name,
+		"error":           message,
+		"finished_at":     now,
+		"last_updated_at": now,
+	}}
+
+	result, err := models.AgentRunRequestsModel.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return cmm.NewErrorHandler(err, "Error cerrando la corrida a demanda.", cmm.LevelDatabase, "SOPRE170")
+	}
+	if result.MatchedCount == 0 {
+		return cmm.NewErrorHandler(fmt.Errorf("request %s", idRequest.Hex()), "La corrida a demanda ya fue cerrada.", cmm.LevelError, "SOPRE171")
+	}
+
+	return cmm.NewEmptyErrorHandler()
+}

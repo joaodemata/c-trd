@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	cmm "c_trd/common"
 	dv "c_trd/data_validates"
@@ -215,4 +216,146 @@ func TestJudgeAgentTriggerDataValidate_Mongo(t *testing.T) {
 			t.Errorf("rechazado con condiciones no paso: %+v", res)
 		}
 	})
+}
+
+// requestOf corrida a demanda del flujo y status enviados, creada hace una hora
+func requestOf(flow cmm.CatalogStatus, status cmm.CatalogStatus) models.AgentRunRequestsModelType {
+	return models.AgentRunRequestsModelType{
+		ID: primitive.NewObjectID(), IDFlow: flow.ID, TagFlow: flow.Tag, IDStatus: status.ID, TagStatus: status.Tag,
+		CreatedDate: time.Now().UTC().Add(-time.Hour),
+	}
+}
+
+// insertPendingInstructions inserta n instrucciones pendientes
+func insertPendingInstructions(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		testutil.InsertDocuments(t, models.AgentInstructionsModel, models.AgentInstructionsModelType{
+			ID: primitive.NewObjectID(), Instruction: "Revisar el oro", TagStatus: cmm.AgentInstructionStatusPending.Tag, CreatedDate: time.Now().UTC(),
+		})
+	}
+}
+
+// serveValidate ejecuta el data validate con el payload en el contexto. Si no llama a next devuelve la respuesta
+func serveValidate(t *testing.T, validate func(http.Handler) http.Handler, payload any) (*testutil.NextSpy, cmm.APIResponse) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req = cmm.SetInRequestContext(req, "payload", payload)
+	rec := httptest.NewRecorder()
+	spy := &testutil.NextSpy{}
+	validate(spy).ServeHTTP(rec, req)
+	if spy.Called {
+		return spy, cmm.APIResponse{}
+	}
+	return spy, testutil.DecodeResponse(t, rec)
+}
+
+func TestCreateAgentRunRequestDataValidate_Mongo(t *testing.T) {
+	tests := []struct {
+		name         string
+		payload      fv.CreateAgentRunRequestFormat
+		setup        func(t *testing.T)
+		wantTracking string
+	}{
+		{name: "empresa con instruccion", payload: fv.CreateAgentRunRequestFormat{TagFlow: cmm.AgentRequestFlowCompany.Tag, Instruction: "Revisar el oro"}},
+		{name: "agentes con otro flujo abierto", payload: fv.CreateAgentRunRequestFormat{TagFlow: cmm.AgentRequestFlowAgents.Tag}, setup: func(t *testing.T) {
+			testutil.InsertDocuments(t, models.AgentRunRequestsModel, requestOf(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusRunning))
+		}},
+		{name: "instruccion en el flujo de los agentes", payload: fv.CreateAgentRunRequestFormat{TagFlow: cmm.AgentRequestFlowAgents.Tag, Instruction: "Revisar el oro"}, wantTracking: "DVOPR116"},
+		{name: "flujo ya pendiente", payload: fv.CreateAgentRunRequestFormat{TagFlow: cmm.AgentRequestFlowCompany.Tag}, wantTracking: "DVOPR117", setup: func(t *testing.T) {
+			testutil.InsertDocuments(t, models.AgentRunRequestsModel, requestOf(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusPending))
+		}},
+		{name: "cupo diario completo", payload: fv.CreateAgentRunRequestFormat{TagFlow: cmm.AgentRequestFlowAgents.Tag}, wantTracking: "DVOPR118", setup: func(t *testing.T) {
+			for range cmm.AgentRunRequestsPerDay {
+				testutil.InsertDocuments(t, models.AgentRunRequestsModel, requestOf(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusDone))
+			}
+		}},
+		{name: "tope de instrucciones pendientes", payload: fv.CreateAgentRunRequestFormat{TagFlow: cmm.AgentRequestFlowCompany.Tag, Instruction: "Revisar el oro"}, wantTracking: "DVOPR119", setup: func(t *testing.T) {
+			insertPendingInstructions(t, cmm.AgentInstructionsMaxPending)
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.RequireMongo(t)
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+
+			payload := tt.payload
+			spy, res := serveValidate(t, dv.CreateAgentRunRequestDataValidate, &payload)
+			if tt.wantTracking != "" {
+				if spy.Called || res.Tracking != tt.wantTracking {
+					t.Fatalf("next llamado = %v, tracking = %s; se esperaba %s", spy.Called, res.Tracking, tt.wantTracking)
+				}
+				return
+			}
+			if !spy.Called {
+				t.Fatalf("no paso: %+v", res)
+			}
+			flow, err := cmm.GetFromRequestContext[*cmm.CatalogStatus](spy.Request, "flow")
+			testutil.RequireEmptyError(t, err)
+			if flow.Tag != payload.TagFlow || flow.ID.IsZero() {
+				t.Errorf("flow = %+v, se esperaba %s", flow, payload.TagFlow)
+			}
+		})
+	}
+}
+
+func TestCreateAgentInstructionDataValidate_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	insertPendingInstructions(t, cmm.AgentInstructionsMaxPending-1)
+
+	payload := fv.CreateAgentInstructionFormat{Instruction: "Revisar el oro"}
+	if spy, res := serveValidate(t, dv.CreateAgentInstructionDataValidate, &payload); !spy.Called {
+		t.Fatalf("no paso con %d pendientes: %+v", cmm.AgentInstructionsMaxPending-1, res)
+	}
+
+	insertPendingInstructions(t, 1)
+	if spy, res := serveValidate(t, dv.CreateAgentInstructionDataValidate, &payload); spy.Called || res.Tracking != "DVOPR111" {
+		t.Fatalf("next llamado = %v, tracking = %s; se esperaba DVOPR111", spy.Called, res.Tracking)
+	}
+}
+
+func TestAgentRunRequestStatusDataValidates_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	pending := requestOf(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusPending)
+	running := requestOf(cmm.AgentRequestFlowAgents, cmm.AgentRequestStatusRunning)
+	testutil.InsertDocuments(t, models.AgentRunRequestsModel, pending, running)
+	missing := primitive.NewObjectID().Hex()
+
+	tests := []struct {
+		name         string
+		validate     func(http.Handler) http.Handler
+		payload      any
+		wantID       primitive.ObjectID
+		wantTracking string
+	}{
+		{name: "cancelar pendiente", validate: dv.DeleteAgentRunRequestDataValidate, payload: &fv.DeleteAgentRunRequestFormat{IdRequest: pending.ID.Hex()}, wantID: pending.ID},
+		{name: "cancelar en ejecucion", validate: dv.DeleteAgentRunRequestDataValidate, payload: &fv.DeleteAgentRunRequestFormat{IdRequest: running.ID.Hex()}, wantTracking: "DVOPR121"},
+		{name: "cancelar inexistente", validate: dv.DeleteAgentRunRequestDataValidate, payload: &fv.DeleteAgentRunRequestFormat{IdRequest: missing}, wantTracking: "DVOPR124"},
+		{name: "cerrar en ejecucion", validate: dv.FinishAgentRunRequestDataValidate, payload: &fv.FinishAgentRunRequestFormat{IdRequest: running.ID.Hex()}, wantID: running.ID},
+		{name: "cerrar pendiente", validate: dv.FinishAgentRunRequestDataValidate, payload: &fv.FinishAgentRunRequestFormat{IdRequest: pending.ID.Hex()}, wantTracking: "DVOPR123"},
+		{name: "cerrar inexistente", validate: dv.FinishAgentRunRequestDataValidate, payload: &fv.FinishAgentRunRequestFormat{IdRequest: missing}, wantTracking: "DVOPR124"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spy, res := serveValidate(t, tt.validate, tt.payload)
+			if tt.wantTracking != "" {
+				if spy.Called || res.Tracking != tt.wantTracking {
+					t.Fatalf("next llamado = %v, tracking = %s; se esperaba %s", spy.Called, res.Tracking, tt.wantTracking)
+				}
+				return
+			}
+			if !spy.Called {
+				t.Fatalf("no paso: %+v", res)
+			}
+			request, err := cmm.GetFromRequestContext[*models.AgentRunRequestsModelType](spy.Request, "runRequest")
+			testutil.RequireEmptyError(t, err)
+			if request.ID != tt.wantID {
+				t.Errorf("runRequest = %s, se esperaba %s", request.ID.Hex(), tt.wantID.Hex())
+			}
+		})
+	}
 }

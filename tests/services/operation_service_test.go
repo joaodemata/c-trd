@@ -2129,3 +2129,209 @@ func TestJudgeQueueServices_Mongo(t *testing.T) {
 		}
 	})
 }
+
+// runRequest corrida a demanda del flujo con el status, la fecha de creacion y el inicio enviados
+func runRequest(flow cmm.CatalogStatus, status cmm.CatalogStatus, createdDate time.Time, startedAt *time.Time) models.AgentRunRequestsModelType {
+	return models.AgentRunRequestsModelType{
+		ID:          primitive.NewObjectID(),
+		IDFlow:      flow.ID,
+		TagFlow:     flow.Tag,
+		IDStatus:    status.ID,
+		TagStatus:   status.Tag,
+		StartedAt:   startedAt,
+		CreatedDate: createdDate,
+	}
+}
+
+// pendingInstruction instruccion pendiente creada en createdDate
+func pendingInstruction(createdDate time.Time) models.AgentInstructionsModelType {
+	return models.AgentInstructionsModelType{
+		ID:          primitive.NewObjectID(),
+		Instruction: "Revisar el oro como cobertura",
+		IDStatus:    cmm.AgentInstructionStatusPending.ID,
+		TagStatus:   cmm.AgentInstructionStatusPending.Tag,
+		CreatedDate: createdDate,
+	}
+}
+
+func TestClaimAgentRunRequestService_Mongo(t *testing.T) {
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+
+	t.Run("sin pendientes no toma nada", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		testutil.InsertDocuments(t, models.AgentRunRequestsModel,
+			runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusDone, now.Add(-time.Hour), nil),
+		)
+
+		_, found, err := services.ClaimAgentRunRequestService(now)
+		testutil.RequireEmptyError(t, err)
+		if found {
+			t.Fatal("se tomo una corrida sin haber pendientes")
+		}
+	})
+
+	t.Run("toma la pendiente mas antigua y no las borradas", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		deleted := runRequest(cmm.AgentRequestFlowAgents, cmm.AgentRequestStatusPending, now.Add(-3*time.Hour), nil)
+		deleted.LogicalDelete = true
+		oldest := runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusPending, now.Add(-2*time.Hour), nil)
+		newest := runRequest(cmm.AgentRequestFlowAgents, cmm.AgentRequestStatusPending, now.Add(-time.Hour), nil)
+		testutil.InsertDocuments(t, models.AgentRunRequestsModel, newest, deleted, oldest)
+
+		claimed, found, err := services.ClaimAgentRunRequestService(now)
+		testutil.RequireEmptyError(t, err)
+		if !found || claimed.ID != oldest.ID {
+			t.Fatalf("tomada = %s (found %v), se esperaba %s", claimed.ID.Hex(), found, oldest.ID.Hex())
+		}
+		if claimed.TagStatus != cmm.AgentRequestStatusRunning.Tag || claimed.StartedAt == nil || !claimed.StartedAt.Equal(now) {
+			t.Errorf("status = %s y started_at = %v, se esperaban %s y %v", claimed.TagStatus, claimed.StartedAt, cmm.AgentRequestStatusRunning.Tag, now)
+		}
+		if got := testutil.FindByID[models.AgentRunRequestsModelType](t, models.AgentRunRequestsModel, newest.ID); got.TagStatus != cmm.AgentRequestStatusPending.Tag {
+			t.Errorf("la mas reciente quedo en %s, se esperaba pendiente", got.TagStatus)
+		}
+	})
+
+	t.Run("da por fallidas las vencidas sin repetirlas", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		staleStart := now.Add(-cmm.AgentRunRequestTimeout - time.Minute)
+		recentStart := now.Add(-time.Hour)
+		stale := runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusRunning, now.AddDate(0, 0, -1), &staleStart)
+		recent := runRequest(cmm.AgentRequestFlowAgents, cmm.AgentRequestStatusRunning, now.Add(-2*time.Hour), &recentStart)
+		testutil.InsertDocuments(t, models.AgentRunRequestsModel, stale, recent)
+
+		_, found, err := services.ClaimAgentRunRequestService(now)
+		testutil.RequireEmptyError(t, err)
+		if found {
+			t.Fatal("se tomo una corrida en ejecucion")
+		}
+		got := testutil.FindByID[models.AgentRunRequestsModelType](t, models.AgentRunRequestsModel, stale.ID)
+		if got.TagStatus != cmm.AgentRequestStatusFailed.Tag || got.Error == nil || got.FinishedAt == nil {
+			t.Errorf("vencida = %s, error %v, finished_at %v; se esperaba fallida con motivo", got.TagStatus, got.Error, got.FinishedAt)
+		}
+		if got := testutil.FindByID[models.AgentRunRequestsModelType](t, models.AgentRunRequestsModel, recent.ID); got.TagStatus != cmm.AgentRequestStatusRunning.Tag {
+			t.Errorf("la reciente quedo en %s, se esperaba en ejecucion", got.TagStatus)
+		}
+	})
+}
+
+func TestFinishAgentRunRequestService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	started := now.Add(-time.Hour)
+	running := runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusRunning, now.Add(-2*time.Hour), &started)
+	pending := runRequest(cmm.AgentRequestFlowAgents, cmm.AgentRequestStatusPending, now.Add(-2*time.Hour), nil)
+	testutil.InsertDocuments(t, models.AgentRunRequestsModel, running, pending)
+
+	message := "La empresa de agentes fallo"
+	err := services.FinishAgentRunRequestService(running.ID, cmm.AgentRequestStatusFailed, &message, now)
+	testutil.RequireEmptyError(t, err)
+	got := testutil.FindByID[models.AgentRunRequestsModelType](t, models.AgentRunRequestsModel, running.ID)
+	if got.TagStatus != cmm.AgentRequestStatusFailed.Tag || got.Error == nil || *got.Error != message || got.FinishedAt == nil || !got.FinishedAt.Equal(now) {
+		t.Errorf("corrida = %+v, se esperaba fallida con el motivo y finished_at", got)
+	}
+
+	// Ya cerrada o nunca tomada: no se toca
+	err = services.FinishAgentRunRequestService(running.ID, cmm.AgentRequestStatusDone, nil, now)
+	testutil.RequireTrackingCode(t, err, "SOPRE171")
+	err = services.FinishAgentRunRequestService(pending.ID, cmm.AgentRequestStatusDone, nil, now)
+	testutil.RequireTrackingCode(t, err, "SOPRE171")
+}
+
+func TestCreateAgentRunRequestService_Mongo(t *testing.T) {
+	owner := models.RecordOwnerData{IDUser: primitive.NewObjectID(), TagTypePrivilege: cmm.UserPrivilegeSuperUser.Tag}
+
+	t.Run("con instruccion guarda ambas", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		instruction, err := models.NewAgentInstructionModel("Estudiar el oro como cobertura", owner)
+		testutil.RequireEmptyError(t, err)
+		request, err := models.NewAgentRunRequestModel(cmm.AgentRequestFlowCompany, &instruction.ID, owner)
+		testutil.RequireEmptyError(t, err)
+
+		idRequest, err := services.CreateAgentRunRequestService(request, &instruction)
+		testutil.RequireEmptyError(t, err)
+		if idRequest != request.ID.Hex() {
+			t.Errorf("id = %s, se esperaba %s", idRequest, request.ID.Hex())
+		}
+		saved := testutil.FindByID[models.AgentRunRequestsModelType](t, models.AgentRunRequestsModel, request.ID)
+		if saved.IDInstruction == nil || *saved.IDInstruction != instruction.ID {
+			t.Errorf("id_instruction = %v, se esperaba %s", saved.IDInstruction, instruction.ID.Hex())
+		}
+		if got := testutil.FindByID[models.AgentInstructionsModelType](t, models.AgentInstructionsModel, instruction.ID); got.TagStatus != cmm.AgentInstructionStatusPending.Tag {
+			t.Errorf("instruccion = %s, se esperaba pendiente", got.TagStatus)
+		}
+	})
+
+	t.Run("si el pedido falla no queda la instruccion", func(t *testing.T) {
+		testutil.RequireMongo(t)
+		existing := runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusDone, time.Now().UTC(), nil)
+		testutil.InsertDocuments(t, models.AgentRunRequestsModel, existing)
+
+		instruction, err := models.NewAgentInstructionModel("Estudiar el oro como cobertura", owner)
+		testutil.RequireEmptyError(t, err)
+		// Mismo _id que una corrida existente: el segundo insert falla y la transaccion se deshace
+		request := existing
+		request.IDInstruction = &instruction.ID
+
+		_, err = services.CreateAgentRunRequestService(request, &instruction)
+		testutil.RequireTrackingCode(t, err, "SOPRE164")
+		if n := testutil.CountDocuments(t, models.AgentInstructionsModel, bson.M{"_id": instruction.ID}); n != 0 {
+			t.Errorf("instrucciones = %d, se esperaba 0 (rollback)", n)
+		}
+	})
+}
+
+func TestDeleteAgentRunRequestService_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	started := now.Add(-time.Hour)
+	pending := runRequest(cmm.AgentRequestFlowCompany, cmm.AgentRequestStatusPending, now.Add(-time.Hour), nil)
+	running := runRequest(cmm.AgentRequestFlowAgents, cmm.AgentRequestStatusRunning, now.Add(-time.Hour), &started)
+	testutil.InsertDocuments(t, models.AgentRunRequestsModel, pending, running)
+
+	testutil.RequireEmptyError(t, services.DeleteAgentRunRequestService(pending.ID, now))
+	if got := testutil.FindByID[models.AgentRunRequestsModelType](t, models.AgentRunRequestsModel, pending.ID); !got.LogicalDelete {
+		t.Error("la pendiente no quedo borrada")
+	}
+	testutil.RequireTrackingCode(t, services.DeleteAgentRunRequestService(running.ID, now), "SOPRE167")
+}
+
+func TestAgentInstructionServices_Mongo(t *testing.T) {
+	testutil.RequireMongo(t)
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	first := pendingInstruction(now.Add(-2 * time.Hour))
+	second := pendingInstruction(now.Add(-time.Hour))
+	deleted := pendingInstruction(now.Add(-3 * time.Hour))
+	deleted.LogicalDelete = true
+	testutil.InsertDocuments(t, models.AgentInstructionsModel, second, first, deleted)
+
+	count, err := services.CountPendingAgentInstructionsService()
+	testutil.RequireEmptyError(t, err)
+	if count != 2 {
+		t.Errorf("pendientes = %d, se esperaban 2", count)
+	}
+	pending, err := services.GetPendingAgentInstructionsService()
+	testutil.RequireEmptyError(t, err)
+	if len(pending) != 2 || pending[0].ID != first.ID || pending[1].ID != second.ID {
+		t.Fatalf("pendientes = %v, se esperaban la mas antigua primero", pending)
+	}
+
+	// Solo se consumen las que siguen pendientes
+	idCompanyRun := primitive.NewObjectID()
+	testutil.RequireEmptyError(t, services.ConsumeAgentInstructionsService([]primitive.ObjectID{first.ID, deleted.ID}, idCompanyRun, now))
+	got := testutil.FindByID[models.AgentInstructionsModelType](t, models.AgentInstructionsModel, first.ID)
+	if got.TagStatus != cmm.AgentInstructionStatusConsumed.Tag || got.IDCompanyRun == nil || *got.IDCompanyRun != idCompanyRun || got.ConsumedAt == nil {
+		t.Errorf("consumida = %+v, se esperaba leida por la corrida %s", got, idCompanyRun.Hex())
+	}
+	if got := testutil.FindByID[models.AgentInstructionsModelType](t, models.AgentInstructionsModel, deleted.ID); got.TagStatus != cmm.AgentInstructionStatusPending.Tag {
+		t.Errorf("la borrada quedo en %s", got.TagStatus)
+	}
+
+	// Una consumida ya no se puede borrar; la pendiente si
+	testutil.RequireTrackingCode(t, services.DeleteAgentInstructionService(first.ID, now), "SOPRE160")
+	testutil.RequireEmptyError(t, services.DeleteAgentInstructionService(second.ID, now))
+	count, err = services.CountPendingAgentInstructionsService()
+	testutil.RequireEmptyError(t, err)
+	if count != 0 {
+		t.Errorf("pendientes = %d, se esperaban 0", count)
+	}
+}

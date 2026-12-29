@@ -806,3 +806,42 @@ func TestCreateAgentCompanyRunFormatValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentRunRequestFormatValidates(t *testing.T) {
+	t.Parallel()
+
+	id := primitive.NewObjectID().Hex()
+	tests := []struct {
+		name         string
+		middleware   func(http.Handler) http.Handler
+		body         map[string]any
+		wantTracking string
+	}{
+		{"instruccion valida", fv.CreateAgentInstructionFormatValidate, map[string]any{"instruction": "Estudiar el oro como cobertura"}, ""},
+		{"instruccion corta", fv.CreateAgentInstructionFormatValidate, map[string]any{"instruction": "oro"}, "CC003"},
+		{"instruccion larga", fv.CreateAgentInstructionFormatValidate, map[string]any{"instruction": strings.Repeat("a", 1001)}, "CC003"},
+		{"borrar instruccion", fv.DeleteAgentInstructionFormatValidate, map[string]any{"idInstruction": id}, ""},
+		{"borrar instruccion sin id", fv.DeleteAgentInstructionFormatValidate, map[string]any{"idInstruction": "x"}, "CC003"},
+		{"corrida de la empresa", fv.CreateAgentRunRequestFormatValidate, map[string]any{"tagFlow": "REQUEST-FLOW-COMPANY"}, ""},
+		{"corrida de la empresa con instruccion", fv.CreateAgentRunRequestFormatValidate, map[string]any{"tagFlow": "REQUEST-FLOW-COMPANY", "instruction": "Estudiar el oro como cobertura"}, ""},
+		{"corrida de los agentes", fv.CreateAgentRunRequestFormatValidate, map[string]any{"tagFlow": "REQUEST-FLOW-AGENTS"}, ""},
+		{"corrida sin flujo", fv.CreateAgentRunRequestFormatValidate, map[string]any{}, "CC003"},
+		{"corrida de flujo desconocido", fv.CreateAgentRunRequestFormatValidate, map[string]any{"tagFlow": "COMPANY"}, "CC003"},
+		{"corrida con instruccion corta", fv.CreateAgentRunRequestFormatValidate, map[string]any{"tagFlow": "REQUEST-FLOW-COMPANY", "instruction": "oro"}, "CC003"},
+		{"cancelar corrida", fv.DeleteAgentRunRequestFormatValidate, map[string]any{"idRequest": id}, ""},
+		{"cerrar terminada", fv.FinishAgentRunRequestFormatValidate, map[string]any{"idRequest": id, "tagStatus": "REQUEST-DONE"}, ""},
+		{"cerrar fallida con motivo", fv.FinishAgentRunRequestFormatValidate, map[string]any{"idRequest": id, "tagStatus": "REQUEST-FAILED", "error": "Claude no respondio"}, ""},
+		{"cerrar fallida sin motivo", fv.FinishAgentRunRequestFormatValidate, map[string]any{"idRequest": id, "tagStatus": "REQUEST-FAILED"}, "CC003"},
+		{"cerrar como pendiente", fv.FinishAgentRunRequestFormatValidate, map[string]any{"idRequest": id, "tagStatus": "REQUEST-PENDING"}, "CC003"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, tracking := runFormatValidate(t, tt.middleware, tt.body)
+			if tracking != tt.wantTracking {
+				t.Errorf("tracking = %q, se esperaba %q", tracking, tt.wantTracking)
+			}
+		})
+	}
+}

@@ -769,7 +769,8 @@ func ListAgentPerformanceController() http.HandlerFunc {
 	}
 }
 
-// ListAgentHistoryController tesis, corridas (con las revisiones) y propuestas de los ultimos days dias, mas las que
+// ListAgentHistoryController tesis, corridas (con las revisiones) y propuestas de los ultimos days dias, las instrucciones
+// pendientes del super usuario, mas las que
 // siguen pendientes. Lo lee el snapshot de la empresa de agentes para no repetir lo que ya se rechazo
 func ListAgentHistoryController() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -801,7 +802,14 @@ func ListAgentHistoryController() http.HandlerFunc {
 			return
 		}
 
+		instructions, err := services.GetPendingAgentInstructionsService()
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
 		history := models.NewAgentHistory(theses, runs, proposals)
+		history.Instructions = models.NewAgentHistoryInstructions(instructions)
 		res.Send(http.StatusOK, "SUCCESS", "Historial de la empresa de agentes.", "CLIS022", map[string]any{"history": history, "since": since})
 	}
 }
@@ -843,5 +851,60 @@ func ListAgentJudgeQueueController() http.HandlerFunc {
 		}
 
 		res.Send(http.StatusOK, "SUCCESS", "Triggers que esperan al agente financiero.", "CLIS025", map[string]any{"items": items})
+	}
+}
+
+// ListAgentInstructionsController lista las instrucciones del super usuario para la empresa de agentes, las mas
+// recientes primero
+func ListAgentInstructionsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*cmm.PaginationFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE041", nil, err)
+			return
+		}
+
+		filters, err := cmm.GetFromRequestContext[*fv.ListAgentInstructionsFormat](r, "filters")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE042", nil, err)
+			return
+		}
+
+		instructions, total, err := services.GetAgentInstructionsService(payload.Limit, payload.Page, payload.Search, filters.TagStatus)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Listado de instrucciones.", "CLIS026", map[string]any{"instructions": instructions, "page": total})
+	}
+}
+
+// ListAgentRunRequestsController lista las corridas a demanda, las mas recientes primero
+func ListAgentRunRequestsController() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res := cmm.NewResponseHandler(w)
+
+		payload, err := cmm.GetFromRequestContext[*cmm.PaginationFormat](r, "payload")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE043", nil, err)
+			return
+		}
+
+		filters, err := cmm.GetFromRequestContext[*fv.ListAgentRunRequestsFormat](r, "filters")
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, "CLISE044", nil, err)
+			return
+		}
+
+		requests, total, err := services.GetAgentRunRequestsService(payload.Limit, payload.Page, filters.TagStatus, filters.TagFlow)
+		if !err.IsEmtpy() {
+			res.Error("FAIL", err.Message, err.TrackingCode, nil, err)
+			return
+		}
+
+		res.Send(http.StatusOK, "SUCCESS", "Listado de corridas a demanda.", "CLIS027", map[string]any{"requests": requests, "page": total})
 	}
 }
