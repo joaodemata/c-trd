@@ -24,6 +24,10 @@ var (
 	// Condiciones y triggers que crea un agente: el cronjob no evalua la condicion y el hook no dispara el trigger hasta
 	// que el super usuario los apruebe. Quien aprueba es el super usuario (solo existe uno) y cuando, last_updated_at
 	GenericStatusPendingForApprove = CatalogStatus{ID: mustParseObjectId("6ae86ce7898915eb801dc41c"), Tag: "STATUS-PENDING-FOR-APPROVE", Name: "Pendiente de aprobacion"}
+	// Trigger creado por un agente que espera el veredicto del Financial Judge sobre su backtest. Se trata igual que
+	// STATUS-PENDING-FOR-APPROVE (el hook no lo dispara y el super usuario puede revisarlo); si el juez lo aprueba pasa a
+	// STATUS-PENDING-FOR-APPROVE
+	GenericStatusPendingFinancialAgent = CatalogStatus{ID: mustParseObjectId("6b33816756f5f18dcf0b0916"), Tag: "STATUS-PENDING-FINANCIAL-AGENT", Name: "Pendiente del agente financiero"}
 	// Rechazado por el super usuario: se conserva (sin borrado logico) pero el cronjob y el hook lo ignoran y ningun
 	// trigger nuevo o aprobado puede usar la condicion
 	GenericStatusNotApproved = CatalogStatus{ID: mustParseObjectId("6ae86ce7fbb7528939b5cf50"), Tag: "STATUS-NOT-APPROVED", Name: "No aprobado"}
@@ -358,6 +362,9 @@ const (
 	BacktestPineRunnerDefaultBin = "pine_runner"
 	// Tiempo maximo de una ejecucion del pine_code de un trigger
 	BacktestPineRunnerTimeout = 2 * time.Minute
+	// Costos de las corridas que se encolan solas para los triggers de los agentes, en puntos basicos (10 = 0.1%)
+	AgentBacktestFeeBps      = 10.0
+	AgentBacktestSlippageBps = 5.0
 )
 
 // Origen de los datos de las condiciones en un backtest (settings.condition_source)

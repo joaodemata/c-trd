@@ -798,7 +798,7 @@ func GetTriggersService(Limit int, Page int, Search string, StartDate time.Time,
 		filter["logical_delete"] = false
 		filter["tag_status"] = cmm.GenericStatusActive.Tag
 		// Los eliminados tambien, para poder revivirlos
-		if TagStatus == cmm.GenericStatusPendingForApprove.Tag || TagStatus == cmm.GenericStatusNotApproved.Tag || TagStatus == cmm.GenericStatusDead.Tag {
+		if models.IsTriggerPendingReview(TagStatus) || TagStatus == cmm.GenericStatusNotApproved.Tag || TagStatus == cmm.GenericStatusDead.Tag {
 			filter["tag_status"] = TagStatus
 		}
 	} else if TagStatus != "" {
@@ -1863,6 +1863,84 @@ func GetBacktestRunService(idRun primitive.ObjectID) (models.BacktestRunsModelTy
 	}
 
 	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetBacktestDatasetByAssetTimeframeService dataset vivo del asset y la temporalidad (hay uno solo), vacio si no existe
+func GetBacktestDatasetByAssetTimeframeService(idAsset primitive.ObjectID, idTimeframe primitive.ObjectID) (models.BacktestDatasetsModelType, *cmm.ErrorHandler) {
+	var result models.BacktestDatasetsModelType
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{"id_asset": idAsset, "id_candlestick_timeframe": idTimeframe, "logical_delete": false}
+	err := models.BacktestDatasetsModel.FindOne(ctx, filter).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return result, cmm.NewEmptyErrorHandler()
+		}
+
+		return result, cmm.NewErrorHandler(err, err.Error(), cmm.LevelDatabase, "SLISE109")
+	}
+
+	return result, cmm.NewEmptyErrorHandler()
+}
+
+// GetTriggersAwaitingBacktestService triggers de los agentes que esperan al Financial Judge con el asset y la
+// temporalidad del dataset y sin corrida que sirva: ni una en cola o en ejecucion ni una exitosa sobre el archivo actual
+// del dataset
+func GetTriggersAwaitingBacktestService(dataset models.BacktestDatasetsModelType) ([]models.TriggersModelType, *cmm.ErrorHandler) {
+	triggers := []models.TriggersModelType{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cmm.DBTimeout)
+	defer cancel()
+
+	filter := bson.M{
+		"tag_status":               cmm.GenericStatusPendingFinancialAgent.Tag,
+		"id_asset":                 dataset.IDAsset,
+		"id_candlestick_timeframe": dataset.IDCandlestickTimeframe,
+		"logical_delete":           false,
+	}
+	cursor, err := models.TriggersModel.Find(ctx, filter)
+	if err != nil {
+		return triggers, cmm.NewErrorHandler(err, "Error listando los triggers que esperan su backtest", cmm.LevelDatabase, "SLISE110")
+	}
+	if err := cursor.All(ctx, &triggers); err != nil {
+		return []models.TriggersModelType{}, cmm.NewErrorHandler(err, "Error leyendo los triggers que esperan su backtest", cmm.LevelDatabase, "SLISE111")
+	}
+	if len(triggers) == 0 {
+		return triggers, cmm.NewEmptyErrorHandler()
+	}
+
+	idTriggers := make([]primitive.ObjectID, 0, len(triggers))
+	for _, trigger := range triggers {
+		idTriggers = append(idTriggers, trigger.ID)
+	}
+	runsFilter := bson.M{
+		"id_trigger":     bson.M{"$in": idTriggers},
+		"logical_delete": false,
+		"$or": []bson.M{
+			{"tag_status": bson.M{"$in": []string{cmm.BacktestRunStatusQueued.Tag, cmm.BacktestRunStatusRunning.Tag}}},
+			{"tag_status": cmm.BacktestRunStatusSuccess.Tag, "dataset_sha256": dataset.FileSha256},
+		},
+	}
+	covered, err := models.BacktestRunsModel.Distinct(ctx, "id_trigger", runsFilter)
+	if err != nil {
+		return []models.TriggersModelType{}, cmm.NewErrorHandler(err, "Error buscando las corridas de los triggers que esperan su backtest", cmm.LevelDatabase, "SLISE112")
+	}
+
+	skip := map[primitive.ObjectID]bool{}
+	for _, value := range covered {
+		if idTrigger, ok := value.(primitive.ObjectID); ok {
+			skip[idTrigger] = true
+		}
+	}
+	awaiting := make([]models.TriggersModelType, 0, len(triggers))
+	for _, trigger := range triggers {
+		if !skip[trigger.ID] {
+			awaiting = append(awaiting, trigger)
+		}
+	}
+	return awaiting, cmm.NewEmptyErrorHandler()
 }
 
 // GetConditionEvaluationsUntilService evaluaciones correctas (evaluated) de la condicion con executed_at hasta until,
