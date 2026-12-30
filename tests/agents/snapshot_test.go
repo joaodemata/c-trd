@@ -54,6 +54,15 @@ func snapshotServer(t *testing.T, failPath string) (*agents.CtrdClient, map[stri
 				{"tag": "ETH", "name": "Ethereum", "typeTag": "CRYPTO", "tagStatus": "STATUS-ACTIVE"},
 				{"tag": "BTC", "name": "Bitcoin", "typeTag": "CRYPTO", "tagStatus": "STATUS-ACTIVE"},
 			}})
+		case "/list/catalogs":
+			if got := r.URL.Query().Get("typeCatalog"); got != cmm.CatalogTypeAction {
+				t.Errorf("typeCatalog = %q, se esperaba %q", got, cmm.CatalogTypeAction)
+			}
+			respond(w, "SUCCESS", map[string]any{"catalogs": []map[string]any{
+				{"id": fakeIDAction, "tag": cmm.ActionTagShort, "name": "Corto"},
+				{"id": fakeIDRun, "tag": "HEDGING", "name": "Cobertura"},
+				{"id": fakeIDThesis, "tag": cmm.ActionTagAccumulation, "name": "Acumulacion", "description": "Compras parciales"},
+			}})
 		case "/list/conditions":
 			respond(w, "SUCCESS", map[string]any{"page": 3, "conditions": []map[string]any{
 				{"id": fakeIDCondition, "tag": "FNG-BELOW-25", "description": strings.Repeat("d", 400), "callbackFunction": "FearAndGreedBelow", "tagStatus": cmm.GenericStatusActive.Tag},
@@ -109,6 +118,15 @@ func TestBuildSnapshot(t *testing.T) {
 	}
 	if len(snapshot.Assets) != 2 || snapshot.Assets[0].Tag != "BTC" {
 		t.Errorf("assets = %+v, se esperaban ordenados por tag", snapshot.Assets)
+	}
+
+	// Solo las del catalogo, con su sentido y sin la que el codigo no reconoce
+	wantActions := []agents.SnapshotAction{
+		{Tag: cmm.ActionTagAccumulation, Name: "Acumulacion", Description: "Compras parciales", Direction: agents.SnapshotDirectionLong},
+		{Tag: cmm.ActionTagShort, Name: "Corto", Direction: agents.SnapshotDirectionShort},
+	}
+	if !slices.Equal(snapshot.Actions, wantActions) {
+		t.Errorf("acciones = %+v, se esperaba %+v", snapshot.Actions, wantActions)
 	}
 
 	// Sin la eliminada; la no aprobada se conserva para que no se vuelva a proponer
