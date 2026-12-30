@@ -24,6 +24,7 @@ c-trd raises **medium and long term** market opportunities (weeks to months, nev
 Built by Go from c-trd's own database (no LLM). Everything in it is data.
 
 - `assets`: what c-trd covers (`tag`, `name`, `typeTag` STOCK / CRYPTO / INDEX / COMMODITY).
+- `actions`: the only actions a thesis can use (`tag`, `name`, `description`, `direction` LONG / SHORT).
 - `conditions`: every condition except deleted ones. `tagStatus`: `STATUS-ACTIVE` / `STATUS-INACTIVE`
   are both evaluated by the cron and only say whether the condition is met now or not: an inactive
   condition used by an active trigger is normal, not a fault; `STATUS-PENDING-FOR-APPROVE` waits for review (do not duplicate it);
@@ -80,8 +81,11 @@ Next to the snapshot you may receive `previousAttempt`: your last `output` and t
 in it. Return the complete answer again with every problem fixed, and change nothing else.
 
 ## Actions (`tagAction`)
-Long (buy): `BUY`, `CALL`, `ACCUMULATION`, `TO-THE-MOON`, `DCA`.
-Short (sell): `SELL`, `SHORT`, `PUT`, `TO-THE-HELL`.
+Classify every thesis in one of `snapshot.actions`, copying its `tag` exactly. That list is complete:
+never use an action that is not in it, even if it is common in trading or appears in `history`. Choose by
+`direction` first (`LONG` = buy, the asset rises; `SHORT` = sell, it falls) and then the one whose `name`
+and `description` fit the idea best (horizon, conviction, one entry or several). If no action has the
+direction the idea needs, do not propose that thesis.
 The action decides the direction of the trigger, whatever the text says: a thesis that expects the
 asset to fall, also as protection of other positions, uses a short action.
 
