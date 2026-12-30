@@ -250,6 +250,32 @@ func TestRunCompanySuccess(t *testing.T) {
 	}
 }
 
+// TestRunCompanyReclassifiesAction: el CEO usa una accion que no esta en el catalogo; se le devuelve y la clasifica en
+// una existente, asi la tesis se crea en vez de perderse
+func TestRunCompanyReclassifiesAction(t *testing.T) {
+	t.Parallel()
+
+	fake := &companyCtrd{}
+	company, llm, _ := newCompany(t, fake)
+	valid := companyCeoJSON(t, companyMemo)
+	wrong := strings.Replace(valid, `"tagAction":"`+cmm.ActionTagAccumulation+`"`, `"tagAction":"`+cmm.ActionTagBuy+`"`, 1)
+	if wrong == valid {
+		t.Fatal("la salida del CEO no tiene la accion a reemplazar")
+	}
+	llm.responses[agents.RoleCeo] = []string{wrong, valid}
+
+	_, err := company.RunCompany(context.Background())
+	testutil.RequireEmptyError(t, err)
+
+	run := requireRun(t, fake, cmm.AgentRunStatusSuccess)
+	if len(run.Errors) != 0 || len(fake.theses) != 1 || fake.theses[0]["idAction"] != fakeIDAction {
+		t.Errorf("errores = %v, tesis = %v", run.Errors, fake.theses)
+	}
+	if steps := companySteps(run); !slices.Contains(steps, "CEO#1:false") || !slices.Contains(steps, "CEO#2:true") {
+		t.Errorf("pasos = %v", steps)
+	}
+}
+
 // TestRunCompanyCorrection: el financiero responde sin JSON y el CEO pone un enlace en el memo; ambos corrigen
 func TestRunCompanyCorrection(t *testing.T) {
 	t.Parallel()
