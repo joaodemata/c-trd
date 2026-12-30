@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"math"
 	"sort"
 	"time"
@@ -68,6 +69,20 @@ type SnapshotAsset struct {
 	TagStatus string `json:"tagStatus"`
 }
 
+// Sentido de una accion (SnapshotAction.Direction)
+const (
+	SnapshotDirectionLong  = "LONG"
+	SnapshotDirectionShort = "SHORT"
+)
+
+// SnapshotAction accion vigente del catalogo TYPE_ACTION. Las tesis solo pueden usar una de estas
+type SnapshotAction struct {
+	Tag         string `json:"tag"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Direction   string `json:"direction"`
+}
+
 // SnapshotCondition definicion de una condicion (sin la peticion HTTP ni el pine)
 type SnapshotCondition struct {
 	ID                 string         `json:"id"`
@@ -125,6 +140,7 @@ type Snapshot struct {
 	WindowsDays SnapshotWindows                  `json:"windowsDays"`
 	Truncated   []string                         `json:"truncated"`
 	Assets      []SnapshotAsset                  `json:"assets"`
+	Actions     []SnapshotAction                 `json:"actions"`
 	Conditions  []SnapshotCondition              `json:"conditions"`
 	Triggers    []SnapshotTrigger                `json:"triggers"`
 	Callbacks   []SnapshotCallback               `json:"callbacks"`
@@ -134,9 +150,14 @@ type Snapshot struct {
 	History     models.AgentHistory              `json:"history"`
 }
 
-// BuildSnapshot arma el snapshot con la API de c-trd (8 a 10 peticiones) y lo recorta a SnapshotMaxBytes
+// BuildSnapshot arma el snapshot con la API de c-trd (9 a 11 peticiones) y lo recorta a SnapshotMaxBytes
 func BuildSnapshot(ctx context.Context, client *CtrdClient, now time.Time) (Snapshot, *cmm.ErrorHandler) {
 	assets, err := client.ListAssets(ctx)
+	if !err.IsEmtpy() {
+		return Snapshot{}, err
+	}
+
+	actions, err := client.ListCatalogs(ctx, cmm.CatalogTypeAction)
 	if !err.IsEmtpy() {
 		return Snapshot{}, err
 	}
@@ -176,6 +197,7 @@ func BuildSnapshot(ctx context.Context, client *CtrdClient, now time.Time) (Snap
 		WindowsDays: SnapshotWindows{Signals: SnapshotSignalsDays, Performance: SnapshotPerformanceDays, History: SnapshotHistoryDays},
 		Truncated:   []string{},
 		Assets:      NewSnapshotAssets(assets),
+		Actions:     NewSnapshotActions(actions),
 		Conditions:  NewSnapshotConditions(conditions),
 		Triggers:    NewSnapshotTriggers(triggers),
 		Callbacks:   NewSnapshotCallbacks(),
@@ -192,6 +214,28 @@ func NewSnapshotAssets(assets []models.AssetsModelType) []SnapshotAsset {
 	result := make([]SnapshotAsset, 0, len(assets))
 	for _, asset := range assets {
 		result = append(result, SnapshotAsset{Tag: asset.Tag, Name: asset.Name, TypeTag: asset.TypeTag, TagStatus: asset.TagStatus})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Tag < result[j].Tag })
+	return result
+}
+
+// NewSnapshotActions acciones vigentes del catalogo con su sentido, ordenadas por tag. Una sin sentido conocido
+// (cmm.ActionIsLong) no se ofrece: sus triggers no se podrian simular
+func NewSnapshotActions(actions []models.CatalogsModelType) []SnapshotAction {
+	result := make([]SnapshotAction, 0, len(actions))
+	for _, action := range actions {
+		isLong, known := cmm.ActionIsLong[action.Tag]
+		if !known {
+			log.Printf("[AGENTS] Snapshot: la accion %q del catalogo no tiene un sentido conocido, no se ofrece a los agentes", action.Tag)
+			continue
+		}
+		direction := SnapshotDirectionShort
+		if isLong {
+			direction = SnapshotDirectionLong
+		}
+		result = append(result, SnapshotAction{
+			Tag: action.Tag, Name: action.Name, Description: truncateRunes(action.Description, snapshotDescriptionMax), Direction: direction,
+		})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Tag < result[j].Tag })
 	return result
@@ -297,7 +341,7 @@ func NewSnapshotApis(apis []models.ApisModelType) []SnapshotApi {
 
 // TrimSnapshot aplica los topes de cada parte y, si el JSON supera maxBytes, quita elementos del final de cada parte
 // (lo menos util) hasta que quepa, en este orden: corridas, tesis, señales, rendimiento y propuestas (los motivos de
-// rechazo son lo ultimo que se pierde). Assets, condiciones, triggers, callbacks y APIs no se recortan. Las partes recortadas quedan en
+// rechazo son lo ultimo que se pierde). Assets, acciones, condiciones, triggers, callbacks y APIs no se recortan. Las partes recortadas quedan en
 // Truncated, y overBudget si con todo en su minimo sigue sin caber
 func TrimSnapshot(snapshot Snapshot, maxBytes int) Snapshot {
 	truncated := map[string]bool{}

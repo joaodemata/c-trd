@@ -41,6 +41,11 @@ func companySnapshot() agents.Snapshot {
 			{Tag: "BTC", Name: "Bitcoin", TypeTag: "CRYPTO", TagStatus: cmm.GenericStatusActive.Tag},
 			{Tag: "AMZN", Name: "Amazon.com Inc.", TypeTag: "STOCK", TagStatus: cmm.GenericStatusActive.Tag},
 		},
+		// Sin BUY: es una accion con sentido conocido, pero no esta en el catalogo
+		Actions: []agents.SnapshotAction{
+			{Tag: cmm.ActionTagAccumulation, Name: "Acumulacion", Direction: agents.SnapshotDirectionLong},
+			{Tag: cmm.ActionTagShort, Name: "Corto", Direction: agents.SnapshotDirectionShort},
+		},
 		Conditions: []agents.SnapshotCondition{
 			{ID: idFngActive, Tag: "FNG-BELOW-40", CallbackFunction: "FearAndGreedBelow", ParametersCallback: map[string]any{"threshold": 40}, TagStatus: cmm.GenericStatusActive.Tag},
 			{ID: idFngInactive, Tag: "FEAR_AND_GREED_ABOVE_75", CallbackFunction: "FearAndGreedAbove", TagStatus: cmm.GenericStatusInactive.Tag},
@@ -207,6 +212,7 @@ func TestValidateAnalystOutputProblems(t *testing.T) {
 		{"demasiadas ideas", agents.RoleMacroeconomist, func(out *agents.AnalystOutput) { out.Ideas = append(out.Ideas, out.Ideas[4]) }, "el maximo es 5"},
 		{"asset inexistente", agents.RoleMacroeconomist, func(out *agents.AnalystOutput) { out.Ideas[0].TagAsset = "SOL" }, `el asset "SOL" no existe`},
 		{"accion inexistente", agents.RoleMacroeconomist, func(out *agents.AnalystOutput) { out.Ideas[0].TagAction = "HOLD" }, `la accion "HOLD" no existe`},
+		{"accion fuera del catalogo", agents.RoleMacroeconomist, func(out *agents.AnalystOutput) { out.Ideas[0].TagAction = cmm.ActionTagBuy }, `la accion "BUY" no existe en c-trd, clasifique la tesis en una de las existentes: ACCUMULATION, SHORT`},
 		{"tesis ya en cola", agents.RoleMacroeconomist, func(out *agents.AnalystOutput) { out.Ideas[0].TagAsset = "AMZN" }, "ya hay una tesis de AMZN ACCUMULATION en la cola"},
 		{"tesis corta", agents.RoleMacroeconomist, func(out *agents.AnalystOutput) { out.Ideas[0].Thesis = "BTC sube" }, "ideas[0].thesis"},
 		{"tesis con payload", agents.RoleMacroeconomist, func(out *agents.AnalystOutput) { out.Ideas[0].Payload = map[string]any{"x": 1} }, "una tesis no lleva idCondition ni payload"},
@@ -323,6 +329,7 @@ func TestValidateCeoOutputProblems(t *testing.T) {
 			out.Discarded = nil
 		}, nil, "ya hay otra tesis de BTC ACCUMULATION"},
 		{"tesis de asset nuevo", func(out *agents.CeoOutput) { out.Theses[0].TagAsset = "SOL" }, nil, `el asset "SOL" no existe`},
+		{"accion fuera del catalogo", func(out *agents.CeoOutput) { out.Theses[0].TagAction = cmm.ActionTagBuy }, nil, `theses[0]: la accion "BUY" no existe en c-trd`},
 		{"proposedBy CTO", func(out *agents.CeoOutput) { out.Theses[0].ProposedBy = "CTO" }, nil, `proposedBy "CTO" invalido`},
 		{"tipo de propuesta invalido", func(out *agents.CeoOutput) { out.Proposals[0].TagType = agents.IdeaKindThesis }, nil, `tagType "THESIS" no es un tipo de propuesta`},
 		{"propuesta sin evidencia", func(out *agents.CeoOutput) { out.Proposals[0].Evidence = nil }, nil, "evidence debe tener entre 1 y 20"},

@@ -39,6 +39,8 @@ var memoLinkPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|\bwww\.|\bt\.
 // snapshotIndex claves del snapshot para validar referencias y duplicados
 type snapshotIndex struct {
 	refs             map[string]map[string]bool
+	actions          map[string]bool // tags de las acciones vigentes del catalogo
+	actionTags       []string        // las mismas, en el orden del snapshot
 	conditionsByID   map[string]SnapshotCondition
 	pendingTheses    map[string]bool // tagAsset|tagAction de las tesis PENDING o PROCESSING
 	pendingProposals map[string]bool // tagType|idCondition de las propuestas PENDING
@@ -47,6 +49,7 @@ type snapshotIndex struct {
 func newSnapshotIndex(snapshot Snapshot) snapshotIndex {
 	index := snapshotIndex{
 		refs:             map[string]map[string]bool{},
+		actions:          map[string]bool{},
 		conditionsByID:   map[string]SnapshotCondition{},
 		pendingTheses:    map[string]bool{},
 		pendingProposals: map[string]bool{},
@@ -60,6 +63,10 @@ func newSnapshotIndex(snapshot Snapshot) snapshotIndex {
 
 	for _, asset := range snapshot.Assets {
 		add(evidencePartAssets, asset.Tag)
+	}
+	for _, action := range snapshot.Actions {
+		index.actions[action.Tag] = true
+		index.actionTags = append(index.actionTags, action.Tag)
 	}
 	for _, condition := range snapshot.Conditions {
 		add(evidencePartConditions, condition.Tag)
@@ -239,8 +246,8 @@ func validateIdeaFields(prefix string, idea ideaFields, index snapshotIndex) []s
 		if !index.refs[evidencePartAssets][idea.TagAsset] {
 			problems = append(problems, fmt.Sprintf("%s: el asset %q no existe en c-trd (para cubrir uno nuevo use PROPOSAL-ASSET)", prefix, idea.TagAsset))
 		}
-		if _, known := cmm.ActionIsLong[idea.TagAction]; !known {
-			problems = append(problems, fmt.Sprintf("%s: la accion %q no existe", prefix, idea.TagAction))
+		if !index.actions[idea.TagAction] {
+			problems = append(problems, fmt.Sprintf("%s: la accion %q no existe en c-trd, clasifique la tesis en una de las existentes: %s", prefix, idea.TagAction, strings.Join(index.actionTags, ", ")))
 		}
 		problems = append(problems, validateLength(prefix+".thesis", idea.Thesis, MinThesisChars, MaxThesisChars)...)
 		if idea.IdCondition != "" || len(idea.Payload) > 0 {
