@@ -212,6 +212,11 @@ func (c *Company) createTheses(ctx context.Context, theses []CeoThesis, run *Com
 	}
 
 	for _, thesis := range theses {
+		// Las validaciones ya la revisaron contra el snapshot: solo falta si se borro del catalogo durante la corrida
+		if idActions[thesis.TagAction] == "" {
+			run.addError(fmt.Sprintf("Tesis %s %s no creada: la accion ya no existe en el catalogo", thesis.TagAction, thesis.TagAsset))
+			continue
+		}
 		idThesis, err := c.Client.CreateThesis(ctx, CreateThesisRequest{
 			IdAsset: idAssets[thesis.TagAsset], IdAction: idActions[thesis.TagAction],
 			Thesis: strings.TrimSpace(thesis.Thesis), Rationale: strings.TrimSpace(thesis.Rationale), ProposedBy: thesis.ProposedBy,
