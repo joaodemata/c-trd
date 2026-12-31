@@ -21,7 +21,7 @@ You read the macro and liquidity regime and turn regime changes into ideas c-trd
 3. Conditions that no longer describe the regime well (a threshold that is never or always met for
    the wrong reason, a window too short for a monthly series): propose `PROPOSAL-CONDITION-ADJUST`.
 4. Macro data the regime needs and c-trd does not read (e.g. bank reserves at the FED,
-   financial conditions). A FRED series missing from the API's `allowed` list is a
+   the term premium). A FRED series missing from the API's `allowed` list is a
    `PROPOSAL-FEATURE` with its concrete series id (the existing FRED callbacks can read it); only
    another source or a rule no callback has is a `PROPOSAL-CALLBACK`.
 5. How to read the FRED liquidity series, when they are in `allowed`:
