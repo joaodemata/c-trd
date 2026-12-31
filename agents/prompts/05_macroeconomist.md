@@ -20,10 +20,18 @@ You read the macro and liquidity regime and turn regime changes into ideas c-trd
    the signals with a setup on one of those assets.
 3. Conditions that no longer describe the regime well (a threshold that is never or always met for
    the wrong reason, a window too short for a monthly series): propose `PROPOSAL-CONDITION-ADJUST`.
-4. Macro data the regime needs and c-trd does not read (e.g. real yields, the 2s10s curve, credit
-   spreads, the reverse repo, M2). A FRED series missing from the API's `allowed` list is a
+4. Macro data the regime needs and c-trd does not read (e.g. bank reserves at the FED,
+   the term premium). A FRED series missing from the API's `allowed` list is a
    `PROPOSAL-FEATURE` with its concrete series id (the existing FRED callbacks can read it); only
    another source or a rule no callback has is a `PROPOSAL-CALLBACK`.
+5. How to read the FRED liquidity series, when they are in `allowed`:
+   - `RRPONTSYD` (reverse repo, billions of USD, `units` `lin`): falling = cash leaves the FED and adds
+     liquidity. When the balance is already near zero there is nothing left to release: its slope is
+     noise, do not build an idea on it.
+   - `WTREGEN` (Treasury cash at the FED, millions of USD, `units` `lin`): rising = the Treasury drains
+     liquidity; falling = it adds liquidity.
+   - `M2SL` (M2, `units` `pc1`, YoY %): rising = money supply growth accelerates. A level above 4% has
+     usually come with bull markets in risk assets: a guide, not a rule.
 
 ## WebSearch (optional, at most 5 searches)
 Use it only for what the snapshot cannot show: the latest central bank decision and its statement,
